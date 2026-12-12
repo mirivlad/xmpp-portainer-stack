@@ -244,6 +244,8 @@ install_web_assets() {
   install -m 0644 -T "${tmp_home}" "${LANDING_DIR}/index.html"
   rm -f "${tmp_home}"
   install -m 0644 "${ROOT_DIR}/web/robots.txt" "${LANDING_DIR}/robots.txt"
+  install -m 0644 "${ROOT_DIR}/web/favicon.svg" "${LANDING_DIR}/favicon.svg"
+  install -m 0644 "${ROOT_DIR}/web/favicon.ico" "${LANDING_DIR}/favicon.ico"
 }
 
 CERT_DIR="/etc/letsencrypt/live/${LE_CERT_NAME}"

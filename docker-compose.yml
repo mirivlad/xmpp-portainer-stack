@@ -46,6 +46,8 @@ services:
         fetch web/index.html.template /srv/www/index.html.template
         sed "s|__XMPP_DOMAIN__|$$XMPP_DOMAIN|g" /srv/www/index.html.template > /srv/www/index.html
         fetch web/robots.txt /srv/www/robots.txt
+        fetch web/favicon.svg /srv/www/favicon.svg
+        fetch web/favicon.ico /srv/www/favicon.ico
         fetch deploy/Caddyfile /srv/caddy/Caddyfile
         {
           printf '%s\n' 'log-file=stdout' 'listening-port=3478' 'fingerprint' \
