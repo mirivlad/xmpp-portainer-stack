@@ -335,6 +335,11 @@ services:
       - turn_data:/var/lib/coturn
     command: ["-c", "/run/xmpp-secrets/turnserver.conf"]
 
+networks:
+  default:
+    name: ${XMPP_NETWORK_NAME:-${COMPOSE_PROJECT_NAME:-xmpp}_default}
+    external: ${XMPP_NETWORK_EXTERNAL:-false}
+
 volumes:
   xmpp_db:
   xmpp_data:

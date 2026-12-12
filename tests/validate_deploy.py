@@ -40,7 +40,9 @@ proxy = subprocess.run(
     check=True, capture_output=True, text=True, cwd=root,
     env={**os.environ, "BEHIND_REVERSE_PROXY": "true", "CADDY_HTTP_BIND": "127.0.0.1:18092",
          "CADDY_HTTPS_BIND": "127.0.0.1:18443", "EXTERNAL_CERTS_SOURCE": "/etc/letsencrypt",
-         "EXTERNAL_CERT_LINEAGE": "live/xmpp.example.org", "TURN_DATA_VOLUME": "existing_turn_data"},
+         "EXTERNAL_CERT_LINEAGE": "live/xmpp.example.org", "TURN_DATA_VOLUME": "existing_turn_data",
+         "TURN_DATA_VOLUME_EXTERNAL": "true", "XMPP_NETWORK_NAME": "existing_xmpp_net",
+         "XMPP_NETWORK_EXTERNAL": "true"},
 )
 config = json.loads(proxy.stdout)
 services = config["services"]
@@ -51,6 +53,9 @@ assert services["prosody"]["environment"]["BEHIND_REVERSE_PROXY"] == "true"
 cert_mount = next(v for v in services["prosody"]["volumes"] if v["target"] == "/external-certs")
 assert cert_mount["type"] == "bind" and cert_mount["read_only"]
 assert config["volumes"]["turn_data"]["name"] == "existing_turn_data"
+assert config["volumes"]["turn_data"]["external"] is True
+assert config["networks"]["default"]["name"] == "existing_xmpp_net"
+assert config["networks"]["default"]["external"] is True
 assert config["volumes"]["xmpp_db"]["name"] == "xmpp-proxy-config-test_xmpp_db"
 assert config["volumes"]["xmpp_data"]["name"] == "xmpp-proxy-config-test_xmpp_data"
 

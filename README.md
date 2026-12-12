@@ -148,7 +148,7 @@ Prosody читает `fullchain.pem` и `privkey.pem` из указанного 
 
 ### Миграция старого host-nginx стека
 
-Не создавайте новый проект поверх существующих данных. Перед обновлением сделайте проверенный дамп PostgreSQL, резервную копию данных Prosody, конфигураций, секретов и прежнего Compose. Запишите точные имена volumes и проверьте, что при новом Compose имена `xmpp_db`, `xmpp_data` и `xmpp_certs` совпадают с текущими. Сохраните имя проекта Portainer; не включайте удаление томов.
+Не создавайте новый проект поверх существующих данных. Перед обновлением сделайте проверенный дамп PostgreSQL, резервную копию данных Prosody, конфигураций, секретов и прежнего Compose. Запишите точные имена volumes и проверьте, что при новом Compose имена `xmpp_db`, `xmpp_data` и `xmpp_certs` совпадают с текущими. Сохраните имя проекта Portainer; не включайте удаление томов. Если требуется сохранить существующую Docker-сеть и адрес её шлюза, укажите XMPP_NETWORK_NAME и XMPP_NETWORK_EXTERNAL=true.
 
 - Укажите прежние `POSTGRES_PASSWORD` и `TURN_SECRET`: bootstrap импортирует их только при отсутствии файлов секретов и откажется перезаписывать несовпадающие существующие значения.
 - Сохраните XMPP_DOMAIN, XMPP_ADMIN_USER и XMPP_ADMIN_PASSWORD, параметры TURN и версию образов. Для прежних имён контейнеров используйте DB_CONTAINER_NAME, PROSODY_CONTAINER_NAME и TURN_CONTAINER_NAME. Существующий том coturn подключается через TURN_DATA_VOLUME и TURN_DATA_VOLUME_EXTERNAL=true.

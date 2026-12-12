@@ -6,6 +6,7 @@ mode="${1:-standalone}"
 case "$mode" in standalone|proxy) ;; *) echo "Invalid test mode" >&2; exit 1;; esac
 project="xmpp-ci-${GITHUB_RUN_ID:-local}-$mode"
 export BEHIND_REVERSE_PROXY=false
+export POSTGRES_PASSWORD=ci-existing-postgres-password TURN_SECRET=ci-existing-turn-secret
 if [[ "$mode" == proxy ]]; then export BEHIND_REVERSE_PROXY=true; fi
 test_container="${project}-prosody"
 caddy_container="${project}-caddy-test"
@@ -23,6 +24,11 @@ trap cleanup EXIT
 # Never call Let's Encrypt in CI.
 export ASSETS_REF="${ASSETS_REF:-${GITHUB_SHA:-main}}"
 docker compose -p "$project" run --rm --no-deps bootstrap
+docker compose -p "$project" run --rm --no-deps bootstrap
+if POSTGRES_PASSWORD=ci-different-password docker compose -p "$project" run --rm --no-deps bootstrap; then
+  echo "Bootstrap must reject a different existing PostgreSQL secret" >&2
+  exit 1
+fi
 docker run --rm --network none -v "${project}_web_site:/site:ro" alpine:3.22 sh -ec '
   test -s /site/favicon.svg
   test -s /site/favicon.ico
@@ -94,6 +100,10 @@ if [[ "$mode" == proxy ]]; then
   curl -fsS -H 'Host: xmpp.example.org' "$url/register/" -o "$certdir/register.html"
   grep -Fq 'name="username"' "$certdir/register.html"
   test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 401
+  admin_status="$(curl -sS -u "${ADMIN_HTTP_USER:-admin}:$XMPP_ADMIN_PASSWORD" -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")"
+  case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected authenticated admin status $admin_status" >&2; exit 1;; esac
+  curl -fsS -H 'Host: xmpp.example.org' "$url/.well-known/host-meta.json" -o "$certdir/host-meta.json"
+  grep -Fq 'xmpp-websocket' "$certdir/host-meta.json"
   test "$(curl -sS -H 'Host: conference.xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/")" = 404
   docker exec "$test_container" openssl x509 -in /etc/prosody/certs/xmpp.example.org.crt -noout -fingerprint -sha256 > "$certdir/actual"
   openssl x509 -in "$certdir/tls.crt" -noout -fingerprint -sha256 > "$certdir/expected"
