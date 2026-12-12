@@ -13,9 +13,15 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Reuse the repo's versioned public assets, never call Let's Encrypt in CI.
-export ASSETS_REF="${ASSETS_REF:-main}"
+# Use the revision under test rather than main, which may not have new assets yet.
+# Never call Let's Encrypt in CI.
+export ASSETS_REF="${ASSETS_REF:-${GITHUB_SHA:-main}}"
 docker compose -p "$project" run --rm --no-deps bootstrap
+docker run --rm --network none -v "${project}_web_site:/site:ro" alpine:3.22 sh -ec '
+  test -s /site/favicon.svg
+  test -s /site/favicon.ico
+  grep -Fq "href=\"/favicon.svg\"" /site/index.html
+'
 docker compose -p "$project" up -d --no-deps db
 state=""
 for _ in $(seq 1 60); do
