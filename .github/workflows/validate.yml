@@ -22,16 +22,8 @@ jobs:
           docker compose config --quiet
           python3 tests/validate_deploy.py
 
-      - name: Validate Caddy configuration
-        run: |
-          docker run --rm \
-            -e XMPP_DOMAIN=example.org \
-            -e ACME_EMAIL=admin@example.org \
-            -e ADMIN_HTTP_USER=admin \
-            -e ADMIN_BASIC_HASH=testhash \
-            -v "$PWD/deploy/Caddyfile:/etc/caddy/Caddyfile:ro" \
-            caddy:2.10-alpine caddy validate \
-              --config /etc/caddy/Caddyfile --adapter caddyfile
+      - name: Validate Caddy configuration in both modes
+        run: bash tests/validate_caddy.sh
 
       - name: Validate registration assets
         run: |
@@ -47,4 +39,5 @@ jobs:
       - name: First-boot integration test (synthetic TLS)
         run: |
           bash -n tests/smoke_first_boot.sh
-          bash tests/smoke_first_boot.sh
+          bash tests/smoke_first_boot.sh standalone
+          bash tests/smoke_first_boot.sh proxy

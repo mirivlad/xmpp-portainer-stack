@@ -1,11 +1,14 @@
 {
-    email {$ACME_EMAIL}
+    {$ACME_OPTIONS}
+    {$PROXY_OPTIONS}
 }
 
-{$XMPP_DOMAIN} {
+{$SITE_SCHEME}{$XMPP_DOMAIN} {
     encode zstd gzip
+    header X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"
 
-    @admin path /admin /admin/*
+    redir /admin /admin/ 308
+    @admin path /admin/*
     handle @admin {
         basic_auth {
             {$ADMIN_HTTP_USER} {$ADMIN_BASIC_HASH}
@@ -27,10 +30,11 @@
     }
 }
 
-share.{$XMPP_DOMAIN} {
+{$SITE_SCHEME}share.{$XMPP_DOMAIN} {
+    header X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"
     reverse_proxy prosody:5280
 }
 
-conference.{$XMPP_DOMAIN} {
+{$SITE_SCHEME}conference.{$XMPP_DOMAIN} {
     respond "" 404
 }

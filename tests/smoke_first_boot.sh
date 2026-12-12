@@ -2,10 +2,19 @@
 # Isolated first-boot test with synthetic TLS fixtures. Never opens public ports.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-project="xmpp-ci-${GITHUB_RUN_ID:-local}"
+mode="${1:-standalone}"
+case "$mode" in standalone|proxy) ;; *) echo "Invalid test mode" >&2; exit 1;; esac
+project="xmpp-ci-${GITHUB_RUN_ID:-local}-$mode"
+export XMPP_DOMAIN=xmpp.example.org ACME_EMAIL=admin@example.org
+export XMPP_ADMIN_USER=admin ADMIN_HTTP_USER=admin XMPP_ADMIN_PASSWORD=ci-only
+export BEHIND_REVERSE_PROXY=false
+export POSTGRES_PASSWORD=ci-existing-postgres-password TURN_SECRET=ci-existing-turn-secret
+if [[ "$mode" == proxy ]]; then export BEHIND_REVERSE_PROXY=true; fi
 test_container="${project}-prosody"
+caddy_container="${project}-caddy-test"
 certdir="$(mktemp -d)"
 cleanup() {
+  docker rm -f "$caddy_container" >/dev/null 2>&1 || true
   docker rm -f "$test_container" >/dev/null 2>&1 || true
   docker compose -p "$project" down -v --remove-orphans >/dev/null 2>&1 || true
   docker volume rm "${project}_caddy_data" >/dev/null 2>&1 || true
@@ -17,6 +26,11 @@ trap cleanup EXIT
 # Never call Let's Encrypt in CI.
 export ASSETS_REF="${ASSETS_REF:-${GITHUB_SHA:-main}}"
 docker compose -p "$project" run --rm --no-deps bootstrap
+docker compose -p "$project" run --rm --no-deps bootstrap
+if POSTGRES_PASSWORD=ci-different-password docker compose -p "$project" run --rm --no-deps bootstrap; then
+  echo "Bootstrap must reject a different existing PostgreSQL secret" >&2
+  exit 1
+fi
 docker run --rm --network none -v "${project}_web_site:/site:ro" alpine:3.22 sh -ec '
   test -s /site/favicon.svg
   test -s /site/favicon.ico
@@ -47,7 +61,14 @@ docker run --rm --network none -v "$certdir:/src:ro" -v "${project}_caddy_data:/
     done
   '
 
-docker compose -p "$project" run -d --no-deps --name "$test_container" prosody
+if [[ "$mode" == proxy ]]; then
+  docker volume create "${project}_external_certs" >/dev/null
+  docker run --rm --network none -v "$certdir:/src:ro" -v "${project}_external_certs:/certs" alpine:3.22 sh -ec '
+    cp /src/tls.crt /certs/fullchain.pem
+    cp /src/tls.key /certs/privkey.pem
+  '
+fi
+docker compose -p "$project" run -d --no-deps --use-aliases --name "$test_container" prosody
 health=""
 for _ in $(seq 1 100); do
   health="$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$test_container" 2>/dev/null || true)"
@@ -67,4 +88,28 @@ docker exec "$test_container" sh -ec '
   grep -Fq "name=\"username\"" /tmp/registration.html
   grep -Fq "name=\"captcha_reply\"" /tmp/registration.html
 '
-echo "First-boot Prosody, SQL, synthetic TLS, modules and registration form: OK"
+if [[ "$mode" == proxy ]]; then
+  docker compose -p "$project" run -d --no-deps --name "$caddy_container" -p 127.0.0.1::80 caddy
+  port="$(docker port "$caddy_container" 80/tcp | cut -d: -f2)"
+  url="http://127.0.0.1:$port"
+  for _ in $(seq 1 30); do
+    if curl -fsS -H 'Host: xmpp.example.org' "$url/favicon.svg" -o "$certdir/icon.svg"; then break; fi
+    sleep 1
+  done
+  cmp "$certdir/icon.svg" web/favicon.svg
+  curl -fsS -H 'Host: xmpp.example.org' "$url/" -o "$certdir/index.html"
+  grep -Fq 'href="/favicon.svg"' "$certdir/index.html"
+  curl -fsS -H 'Host: xmpp.example.org' "$url/register/" -o "$certdir/register.html"
+  grep -Fq 'name="username"' "$certdir/register.html"
+  test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 401
+  admin_status="$(curl -sS -u "${ADMIN_HTTP_USER:-admin}:$XMPP_ADMIN_PASSWORD" -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")"
+  case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected authenticated admin status $admin_status" >&2; exit 1;; esac
+  curl -fsS -H 'Host: xmpp.example.org' "$url/.well-known/host-meta.json" -o "$certdir/host-meta.json"
+  grep -Fq 'xmpp-websocket' "$certdir/host-meta.json"
+  test "$(curl -sS -H 'Host: conference.xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/")" = 404
+  docker exec "$test_container" openssl x509 -in /etc/prosody/certs/xmpp.example.org.crt -noout -fingerprint -sha256 > "$certdir/actual"
+  openssl x509 -in "$certdir/tls.crt" -noout -fingerprint -sha256 > "$certdir/expected"
+  cmp "$certdir/actual" "$certdir/expected"
+  echo "External HTTP proxy, favicon, registration, admin authentication, external TLS: OK"
+fi
+echo "First-boot Prosody, SQL, synthetic TLS, modules and registration form ($mode): OK"
