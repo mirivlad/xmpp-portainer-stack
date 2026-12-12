@@ -9,7 +9,7 @@
 - история MAM, группы MUC, OMEMO в совместимых клиентах, WebSocket и BOSH;
 - HTTP-загрузка файлов, TURN для звонков;
 - веб-администрирование /admin за HTTP Basic Auth;
-- **Caddy автоматически получает и продлевает сертификаты**, а Prosody импортирует их и подхватывает обновления;
+- **В автономном режиме Caddy автоматически получает и продлевает сертификаты**, а Prosody импортирует их и подхватывает обновления;
 - PostgreSQL и TURN получают случайные секреты из persistent Docker volume.
 
 ## 1. Что подготовить
@@ -29,7 +29,7 @@
 
 Открыть на сервере/роутере: **TCP 80, 443, 5222, 5269, 3478**, **UDP 443, 3478, 49160–49200**. TCP/UDP 443 используются Caddy; UDP 3478 и relay-диапазон используются TURN. В первую очередь проверьте TCP 80/443 — без них автоматическая выдача сертификатов может не состояться.
 
-**Важно:** стандартный стек занимает 80/443. Если там уже работает Nginx, Caddy или другой сервис, используйте другой сервер либо режим [за существующим Nginx](#если-nginx-уже-есть).
+**Важно:** стандартный стек занимает 80/443. Если там уже работает Nginx, Caddy или другой сервис, используйте другой сервер либо режим [за существующим Nginx](#6-если-nginx-уже-есть).
 
 ## 2. Docker Compose — установка за несколько команд
 
@@ -108,19 +108,55 @@ TURN_RELAY_IP=192.168.1.20
 
 ## 6. Если Nginx уже есть
 
-На сервере, где 80/443 уже заняты другим reverse proxy (как на нашем `tomas`), **не запускайте стандартный Compose параллельно** — будет конфликт портов.
+Используйте тот же `docker-compose.yml`, но включите режим внешнего reverse proxy. В этом режиме Caddy обслуживает HTML, favicon, регистрацию, администрирование и все HTTP-маршруты внутри стека, не запрашивая сертификаты ACME. Внешний Nginx завершает HTTPS.
 
-Ранее использовавшийся комплект сохранён в `deploy/host-nginx/docker-compose.yml`, а образец переменных — в `deploy/host-nginx/.env.example`. Старые `scripts/*.sh` обслуживают **только** этот вариант. Для них обязательно явно задать `COMPOSE_FILE`:
+Пример переменных для установки на одном хосте:
 
-```bash
-cp deploy/host-nginx/.env.example .env
-# заполнить домен, пути к сертификатам, TURN и пароли
-export COMPOSE_FILE="$PWD/deploy/host-nginx/docker-compose.yml"
-sudo --preserve-env=COMPOSE_FILE ./scripts/setup-host.sh
-docker compose up -d
+```dotenv
+BEHIND_REVERSE_PROXY=true
+CADDY_HTTP_BIND=127.0.0.1:18092
+CADDY_HTTPS_BIND=127.0.0.1:18443
+EXTERNAL_CERTS_SOURCE=/etc/letsencrypt
+EXTERNAL_CERT_LINEAGE=live/xmpp.example.org
+# Пример: замените точным адресом шлюза сети Docker, с которого приходит Nginx.
+TRUSTED_PROXY_CIDRS=172.26.0.1/32
 ```
 
-Установка через `scripts/setup-host.sh` требует Nginx, Certbot и root-доступа на хосте; для нового самостоятельного стека она **не нужна**. При переходе с прежнего Portainer stack нужно отдельно сверить volumes, сертификаты, пароли и параметры TURN. **Нельзя автоматически заменять существующий Compose**, иначе возникнет риск создания новой пустой базы рядом с рабочей.
+Второй порт зарезервирован для общей конфигурации Compose, но Caddy в proxy-режиме не слушает HTTPS. Не публикуйте backend в Интернет. Укажите точный адрес доверенного прокси, не всю локальную сеть. Адрес шлюза можно узнать из `docker inspect` контейнера Caddy после его запуска. Nginx должен заменять клиентские заголовки X-Forwarded-For и X-Forwarded-Proto, а не доверять значениям, присланным извне.
+
+Сохраняйте существующие HTTPS virtual hosts и настройки Certbot. В соответствующих блоках Nginx для основного домена и share/conference направьте HTTP-запросы на Caddy. Например (внутри существующего HTTPS server):
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:18092;
+    proxy_http_version 1.1;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header Upgrade $http_upgrade;
+    proxy_set_header Connection $connection_upgrade;
+    proxy_request_buffering off;
+    proxy_buffering off;
+    proxy_read_timeout 3600s;
+    client_max_body_size 110M;
+}
+```
+
+Переменную `$connection_upgrade` определите в контексте `http` через `map $http_upgrade $connection_upgrade { default upgrade; '' close; }`, если такой map ещё нет. Сохраните прежние ограничения доступа, аутентификацию и ACME location. Нативный XMPP (5222/5269) и TURN остаются на своих портах и не проходят через HTTP-прокси.
+
+Prosody читает `fullchain.pem` и `privkey.pem` из указанного источника в read-only mount. Сертификат должен покрывать основной XMPP-домен, share и conference. Для Certbot монтируйте каталог, содержащий и `live`, и `archive`, иначе симлинки не разрешатся. При продлении Prosody проверяет имена, срок действия и соответствие ключа, копирует обновлённые файлы и выполняет reload. Для proxy-режима ACME_EMAIL не обязателен. TURN TLS настраивается отдельно; для существующего TURN без TLS укажите `TURN_DISABLE_TLS=true`.
+
+### Миграция старого host-nginx стека
+
+Не создавайте новый проект поверх существующих данных. Перед обновлением сделайте проверенный дамп PostgreSQL, резервную копию данных Prosody, конфигураций, секретов и прежнего Compose. Запишите точные имена volumes и проверьте, что при новом Compose имена `xmpp_db`, `xmpp_data` и `xmpp_certs` совпадают с текущими. Сохраните имя проекта Portainer; не включайте удаление томов.
+
+- Укажите прежние `POSTGRES_PASSWORD` и `TURN_SECRET`: bootstrap импортирует их только при отсутствии файлов секретов и откажется перезаписывать несовпадающие существующие значения.
+- Сохраните XMPP_DOMAIN, XMPP_ADMIN_USER и XMPP_ADMIN_PASSWORD, параметры TURN и версию образов. Для прежних имён контейнеров используйте DB_CONTAINER_NAME, PROSODY_CONTAINER_NAME и TURN_CONTAINER_NAME. Существующий том coturn подключается через TURN_DATA_VOLUME и TURN_DATA_VOLUME_EXTERNAL=true.
+- Если HTTP Basic Auth отличался от XMPP-пароля, сохраните его имя и bcrypt-хеш через ADMIN_HTTP_USER и ADMIN_BASIC_HASH_OVERRIDE. Для другого алгоритма хеширования потребуется отдельно проверить совместимость и согласовать способ сохранения аутентификации. Не отключайте прежнюю защиту до проверки новой.
+- Проверьте конфигурацию Compose и работу Caddy на свободном loopback-порту до переключения Nginx. После обновления проверьте PostgreSQL, XMPP TLS, регистрацию, авторизацию, WebSocket/BOSH, загрузку файлов и TURN. Проверьте Nginx через `nginx -t` перед reload.
+- При отказе верните предыдущий Compose и настройки Nginx, подключив те же тома и секреты. Не восстанавливайте старый дамп поверх новых сообщений без отдельного решения.
+
+Прежний комплект `deploy/host-nginx` и скрипты оставлены для совместимости и отката; для новых установок они не нужны.
 
 ## 7. Обслуживание и ограничения
 
