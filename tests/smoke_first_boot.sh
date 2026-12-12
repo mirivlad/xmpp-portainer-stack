@@ -5,6 +5,8 @@ cd "$(dirname "$0")/.."
 mode="${1:-standalone}"
 case "$mode" in standalone|proxy) ;; *) echo "Invalid test mode" >&2; exit 1;; esac
 project="xmpp-ci-${GITHUB_RUN_ID:-local}-$mode"
+export XMPP_DOMAIN=xmpp.example.org ACME_EMAIL=admin@example.org
+export XMPP_ADMIN_USER=admin ADMIN_HTTP_USER=admin XMPP_ADMIN_PASSWORD=ci-only
 export BEHIND_REVERSE_PROXY=false
 export POSTGRES_PASSWORD=ci-existing-postgres-password TURN_SECRET=ci-existing-turn-secret
 if [[ "$mode" == proxy ]]; then export BEHIND_REVERSE_PROXY=true; fi
