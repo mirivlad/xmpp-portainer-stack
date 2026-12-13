@@ -34,11 +34,16 @@ assert services["bootstrap"]["network_mode"] == "none"
 assert "raw.githubusercontent.com" not in services["bootstrap"]["command"][0]
 assert "/opt/xmpp/VERSION" in services["bootstrap"]["command"][0]
 assert "ASSETS_REF" not in (root / "docker-compose.yml").read_text()
-for name in ("bootstrap", "caddy", "prosody", "turn"):
+for name in ("bootstrap", "caddy", "prosody", "turn", "mail"):
     assert services[name]["environment"]["STACK_RELEASE"] == version
 assert (root / "docker-compose.yml").read_text().count(
     f"ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v{version}"
 ) == 1
+assert not services["mail"].get("ports")
+assert set(services["mail"]["networks"]) == {"mail_control", "mail_egress"}
+assert services["mail"]["environment"]["ALLOW_EMAIL_NOTIFY"] == "0"
+assert "mail_control" in services["prosody"]["networks"]
+assert "mail_control" not in services["caddy"]["networks"]
 assert "caddy_data" in [v["source"] for v in services["prosody"]["volumes"]]
 
 for filename in ("register", "success", "simplecaptcha", "hcaptcha", "recaptcha"):

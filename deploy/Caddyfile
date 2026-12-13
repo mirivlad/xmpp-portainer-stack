@@ -40,6 +40,29 @@
         import {$ADMIN_AUTH_SNIPPET:admin_basic}
     }
 
+    redir /account /account/ 308
+    handle /account/* {
+        header {
+            Cache-Control "no-store"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "no-referrer"
+            Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
+        }
+        root * /srv/www
+        file_server
+    }
+    handle /account-api/* {
+        header {
+            Cache-Control "no-store"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "no-referrer"
+        }
+        reverse_proxy prosody:5280 {
+            header_up X-XMPP-Account-Proxy {$ACCOUNT_PROXY_TOKEN}
+            header_up X-XMPP-Account-Client-IP {client_ip}
+        }
+    }
+
     @register_root path /register
     redir @register_root /register/ 308
 

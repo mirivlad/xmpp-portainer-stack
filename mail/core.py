@@ -161,7 +161,7 @@ class Store:
         # before any network operation, including a later switch back.
         if self.mode_path.exists():
             previous = self.read(self.mode_path)
-            if previous not in (1, 2):
+            if previous not in (0, 1, 2):
                 raise MailError("invalid-mode-state")
         else:
             previous = 2 if (self.state / "smtp.enc").exists() else mode
@@ -174,6 +174,17 @@ class Store:
                         job.pop(key, None)
                     self.write(path, job)
         self.write(self.mode_path, mode)
+
+    def disable(self):
+        with self.lock:
+            for path, job in self.jobs():
+                if job["status"] in ("queued", "retrying"):
+                    job["status"] = "failed"
+                    job["error"] = "mode-disabled"
+                    for key in ("recipient", "subject", "body"):
+                        job.pop(key, None)
+                    self.write(path, job)
+            self.write(self.mode_path, 0)
 
     def read(self, path):
         try:

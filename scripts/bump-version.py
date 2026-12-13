@@ -15,8 +15,8 @@ compose = root / "docker-compose.yml"
 text = compose.read_text()
 tag = f"xmpp-portainer-stack-bootstrap:v{old}"
 release = f'STACK_RELEASE: "{old}"'
-if text.count(tag) != 1 or text.count(release) != 4:
+if text.count(tag) != 1 or text.count(release) != 5 or text.count(f"xmpp-portainer-stack-mail:v{old}") != 1:
     sys.exit("Compose release identifiers are inconsistent; fix them first")
-compose.write_text(text.replace(tag, f"xmpp-portainer-stack-bootstrap:v{version}").replace(release, f'STACK_RELEASE: "{version}"'))
+compose.write_text(text.replace(tag, f"xmpp-portainer-stack-bootstrap:v{version}").replace(f"xmpp-portainer-stack-mail:v{old}", f"xmpp-portainer-stack-mail:v{version}").replace(release, f'STACK_RELEASE: "{version}"'))
 (root / "VERSION").write_text(version + "\n")
 print(f"{old} -> {version}; run CI, merge main, then create tag v{version}")

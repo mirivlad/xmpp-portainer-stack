@@ -22,4 +22,8 @@ USER 10001:10001
 ENV PYTHONPATH=/app
 ENTRYPOINT ["python3", "-m", "unittest", "discover", "-s", "/app/tests", "-v"]
 
-FROM runtime AS production
+FROM direct-deps AS production
+USER root
+RUN apk add --no-cache postfix su-exec
+COPY entrypoint.sh /app/entrypoint.sh
+ENTRYPOINT ["/bin/sh", "/app/entrypoint.sh"]

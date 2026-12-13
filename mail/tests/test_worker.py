@@ -111,6 +111,19 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.request("GET", "/v1/dns")[0], 409)
         self.assertEqual(self.request("GET", "/v1/dns/check")[0], 409)
 
+    def test_password_keep_replace_clear(self):
+        self.assertEqual(self.configure()[0], 200)
+        cfg = self.store.config()
+        raw = dict(vars(cfg), password="", password_action="keep")
+        self.assertEqual(self.request("PUT", "/v1/config", raw)[0], 200)
+        self.assertEqual(self.store.config().password, "fixture-password")
+        self.assertEqual(self.request("PUT", "/v1/config", raw | {"host": "other.example.org"})[0], 400)
+        self.assertEqual(self.store.config().host, "relay.example.org")
+        self.assertEqual(self.request("PUT", "/v1/config", raw | {"password_action": "replace", "password": "replacement"})[0], 200)
+        self.assertEqual(self.store.config().password, "replacement")
+        self.assertEqual(self.request("PUT", "/v1/config", raw | {"password_action": "clear", "username": ""})[0], 200)
+        self.assertEqual(self.store.config().password, "")
+
     def test_invalid_requests(self):
         self.configure()
         self.assertEqual(self.request("POST", "/v1/jobs", b"{}", headers={"Content-Type": "text/plain"})[0], 400)
@@ -132,10 +145,28 @@ class ModeTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0)
             self.assertFalse(state.exists())
 
-    def test_unsupported_direct_fails_closed(self):
-        # Until the direct-MTA adapter is implemented, don't silently fall back.
+    def test_disabled_invalidates_queued_mail_and_preserves_settings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            store = Store(root / "state", root / "keys")
+            cfg = {"host": "relay.example.org", "port": 587, "security": "starttls",
+                   "username": "relay", "password": "fixture-password",
+                   "from_address": "noreply@example.org", "from_name": "XMPP"}
+            store.configure(cfg)
+            job = store.enqueue("reset", "user@example.org", "Reset", "Fixture", int(time.time()) + 600)
+            result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "worker.py")],
+                env=os.environ | {"ALLOW_EMAIL_NOTIFY": "0", "MAIL_STATE_DIR": str(root / "state"),
+                                  "MAIL_KEY_DIR": str(root / "keys"), "MAIL_SERVICE_TOKEN_FILE": "/nonexistent"},
+                capture_output=True, timeout=5)
+            self.assertEqual(result.returncode, 0)
+            reloaded = Store(root / "state", root / "keys")
+            self.assertEqual(reloaded.job_status(job)["error"], "mode-disabled")
+            self.assertEqual(reloaded.config().password, "fixture-password")
+            self.assertFalse(reloaded.run_one(lambda *args: self.fail("stale job delivered")))
+
+    def test_invalid_mode_fails_closed(self):
         result = subprocess.run([sys.executable, str(Path(__file__).resolve().parents[1] / "worker.py")],
-                                env=os.environ | {"ALLOW_EMAIL_NOTIFY": "1"}, capture_output=True, timeout=5)
+                                env=os.environ | {"ALLOW_EMAIL_NOTIFY": "9"}, capture_output=True, timeout=5)
         self.assertEqual(result.returncode, 2)
 
 

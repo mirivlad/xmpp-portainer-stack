@@ -58,7 +58,21 @@ jobs:
         env:
           XMPP_BOOTSTRAP_IMAGE: xmpp-bootstrap:ci
           XMPP_BROWSER_TESTS: 1
+          XMPP_MAIL_IMAGE: xmpp-mail:ci
+          XMPP_ACCOUNT_TESTS: 1
         run: |
           bash -n tests/smoke_first_boot.sh
           bash tests/smoke_first_boot.sh standalone
           bash tests/smoke_first_boot.sh proxy
+
+      - name: End-to-end account flows through both mail transports
+        env:
+          XMPP_BOOTSTRAP_IMAGE: xmpp-bootstrap:ci
+          XMPP_MAIL_IMAGE: xmpp-mail:ci
+          XMPP_BROWSER_TESTS: 1
+          XMPP_ACCOUNT_TESTS: 1
+          XMPP_ACCOUNT_ONLY: 1
+        run: |
+          for email_mode in 1 2; do
+            ALLOW_EMAIL_NOTIFY="$email_mode" bash tests/smoke_first_boot.sh proxy
+          done

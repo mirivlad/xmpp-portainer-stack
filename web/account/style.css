@@ -1,0 +1,15 @@
+.account-main { max-width: 720px; margin: 48px auto 80px; min-height: 55vh; }
+.account-main h1 { font-size: clamp(26px, 5vw, 42px); margin: 8px 0 24px; }
+#account-nav { display:flex; flex-wrap:wrap; gap:8px; margin-bottom:20px; }
+#account-nav [aria-current] { border-color:var(--accent); color:var(--accent); }
+#view { margin-top:12px; }
+#view h2 { margin:0 0 12px; font-size:22px; }
+#view p { margin:8px 0; overflow-wrap:anywhere; }
+#view label { display:block; margin:14px 0; font-weight:600; }
+#view input, #view select { display:block; width:100%; margin-top:6px; background:var(--surface-low); border:1px solid var(--edge); border-radius:9px; color:var(--text); font:inherit; padding:10px 12px; }
+#view form { border-bottom:1px solid var(--edge); padding:12px 0 18px; }
+#view form:last-child { border-bottom:0; }
+#view .btn { margin:8px 8px 0 0; }
+#view .danger { color:var(--danger); }
+#notice { padding:12px; border-left:3px solid var(--accent); background:var(--surface); }
+#notice.error { border-color:var(--danger); color:var(--danger); }

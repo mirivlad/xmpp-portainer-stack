@@ -10,6 +10,7 @@ import hashlib
 import ipaddress
 import re
 import subprocess
+import time
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -186,6 +187,8 @@ def handoff(config, job, keys, submit=None):
     Success means local handoff only, not remote SMTP acceptance or receipt.
     No untrusted arguments can become command options.
     """
+    if job.get("expires", time.time() + 600) <= time.time() + 360:
+        raise DeliveryError("insufficient-delivery-lifetime", False)
     data = keys.sign(config, build_message(config, job).as_bytes())
     # Null envelope sender prevents undeliverable DSNs building up for an
     # installation with no inbound mailbox. From header remains aligned.

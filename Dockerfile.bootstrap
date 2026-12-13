@@ -15,3 +15,4 @@ COPY admin/public/ /opt/xmpp/admin/
 COPY --from=admin-deps /src/node_modules/strophe.js/dist/strophe.esm.js /opt/xmpp/admin/strophe.esm.js
 COPY --from=admin-deps /src/node_modules/strophe.js/LICENSE.txt /opt/xmpp/admin/STROPHE-LICENSE.txt
 COPY deploy/prosody/mod_stack_admin.lua /opt/xmpp/deploy/mod_stack_admin.lua
+COPY deploy/prosody/mod_stack_accounts.lua /opt/xmpp/deploy/mod_stack_accounts.lua

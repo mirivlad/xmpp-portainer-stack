@@ -48,6 +48,7 @@ class InternalServer(ThreadingMixIn, HTTPServer):
         if not API_TOKEN.fullmatch(token):
             raise MailError("invalid-service-token")
         self.store = store
+        self.mta_name = None
         self.auth = "Bearer " + token
         self.slots = threading.BoundedSemaphore(MAX_CLIENTS)
         super().__init__(address, Handler)
@@ -133,7 +134,26 @@ class Handler(BaseHTTPRequestHandler):
                 config = store.config()
                 return self.reply(200, {"config": config.redacted() if config else None})
             if self.command == "PUT" and self.path == "/v1/config":
-                return self.reply(200, {"config": store.configure(self.body())})
+                raw = self.body()
+                if store.mode == 1 and self.server.mta_name:
+                    if raw.get("mta_name") != self.server.mta_name or ":" in str(raw.get("outbound_ip", "")):
+                        raise MailError("direct-mode-requires-configured-mta-and-ipv4")
+                if store.mode == 2 and "password_action" in raw:
+                    op = raw.pop("password_action")
+                    with store.lock:
+                        if op == "keep":
+                            old = store.config()
+                            if not old or any(raw.get(k) != getattr(old, k) for k in ("host", "port", "security", "username")) or raw.get("password"):
+                                raise MailError("password-replacement-required")
+                            raw["password"] = old.password
+                        elif op == "clear":
+                            if raw.get("username") or raw.get("password"):
+                                raise MailError("invalid-credentials")
+                            raw["password"] = ""
+                        elif op != "replace" or not raw.get("password"):
+                            raise MailError("invalid-credentials")
+                        return self.reply(200, {"config": store.configure(raw)})
+                return self.reply(200, {"config": store.configure(raw)})
             if self.command == "GET" and self.path == "/v1/dns":
                 if store.mode != 1:
                     return self.reply(409, {"error": "direct-mode-required"})
@@ -182,10 +202,10 @@ class Handler(BaseHTTPRequestHandler):
     do_GET = do_PUT = do_POST = do_DELETE = dispatch
 
 
-def work(store, stopping):
+def work(store, stopping, sender=deliver):
     while not stopping.is_set():
         try:
-            if not store.run_one(deliver):
+            if not store.run_one(sender):
                 stopping.wait(1)
         except Exception:
             # Do not log exceptions that might contain credentials or message text.
@@ -195,34 +215,48 @@ def work(store, stopping):
 
 def main():
     mode = os.environ.get("ALLOW_EMAIL_NOTIFY", "0")
-    if mode == "0":
-        print("mail-worker: disabled", flush=True)
-        return 0
-    if mode != "2":
-        # Direct MTA mode is deliberately not available in this foundation.
+    if mode not in ("0", "1", "2"):
         print("mail-worker: unsupported mode", flush=True)
         return 2
     try:
-        token = read_token(os.environ.get("MAIL_SERVICE_TOKEN_FILE", "/run/mail-service/token"))
-        state = private_dir(os.environ.get("MAIL_STATE_DIR", "/var/lib/xmpp-mail"))
-        keys = private_dir(os.environ.get("MAIL_KEY_DIR", "/var/lib/xmpp-mail-keys"))
+        state_path = Path(os.environ.get("MAIL_STATE_DIR", "/var/lib/xmpp-mail"))
+        key_path = Path(os.environ.get("MAIL_KEY_DIR", "/var/lib/xmpp-mail-keys"))
+        if mode == "0" and not any(state_path.glob("*.enc")):
+            print("mail-worker: disabled", flush=True)
+            return 0
+        state = private_dir(state_path)
+        keys = private_dir(key_path)
         lock = os.open(state / ".worker.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-        # One writer process per state directory.
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        store = Store(state, keys)
+        if mode == "0":
+            # Never revive queued jobs on subsequent enable.
+            previous = 1 if (state / "direct.enc").exists() and not (state / "smtp.enc").exists() else 2
+            Store(state, keys, mode=previous).disable()
+            print("mail-worker: disabled", flush=True)
+            return 0
+        token = read_token(os.environ.get("MAIL_SERVICE_TOKEN_FILE", "/run/mail-service/token"))
+        store = Store(state, keys, mode=int(mode))
         server = InternalServer(("0.0.0.0", 8090), store, token)
-    except (MailError, OSError, ValueError):
+        send = deliver
+        if mode == "1":
+            from direct import DKIMKeys, handoff, fqdn
+            server.mta_name = fqdn("mail." + os.environ["XMPP_DOMAIN"])
+            existing = store.config()
+            if existing and (existing.mta_name != server.mta_name or ":" in existing.outbound_ip):
+                raise MailError("direct-mode-requires-configured-mta-and-ipv4")
+            send = lambda cfg, job: handoff(cfg, job, DKIMKeys(keys))
+    except (MailError, OSError, ValueError, KeyError):
         print("mail-worker: startup-failed", flush=True)
         return 1
     stopping = threading.Event()
-    sender = threading.Thread(target=work, args=(store, stopping), daemon=True)
+    sender = threading.Thread(target=work, args=(store, stopping, send), daemon=True)
     sender.start()
     def stop(signum, frame):
         stopping.set()
         threading.Thread(target=server.shutdown, daemon=True).start()
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    print("mail-worker: ready (external SMTP)", flush=True)
+    print("mail-worker: ready (mode " + mode + ")", flush=True)
     try:
         server.serve_forever(poll_interval=0.25)
     finally:

@@ -7,15 +7,18 @@ case "$mode" in standalone|proxy) ;; *) echo "Invalid test mode" >&2; exit 1;; e
 project="xmpp-ci-${GITHUB_RUN_ID:-local}-$mode"
 export XMPP_DOMAIN=xmpp.example.org ACME_EMAIL=admin@example.org
 export XMPP_ADMIN_USER=admin ADMIN_HTTP_USER=admin XMPP_ADMIN_PASSWORD=ci-only
+export ALLOW_EMAIL_NOTIFY="${ALLOW_EMAIL_NOTIFY:-0}"
 export BEHIND_REVERSE_PROXY=false
 export POSTGRES_PASSWORD=ci-existing-postgres-password TURN_SECRET=ci-existing-turn-secret
 if [[ "$mode" == proxy ]]; then export BEHIND_REVERSE_PROXY=true; fi
 test_container="${project}-prosody"
 caddy_container="${project}-caddy-test"
 tls_container="${project}-tls-test"
+mail_container="${project}-mail-test"
+smtp_container="${project}-smtp-test"
 certdir="$(mktemp -d)"
 cleanup() {
-  docker rm -f "$tls_container" >/dev/null 2>&1 || true
+  docker rm -f "$tls_container" "$mail_container" "$smtp_container" >/dev/null 2>&1 || true
   docker rm -f "$caddy_container" >/dev/null 2>&1 || true
   docker rm -f "$test_container" >/dev/null 2>&1 || true
   docker compose -p "$project" down -v --remove-orphans >/dev/null 2>&1 || true
@@ -95,6 +98,32 @@ docker exec "$test_container" sh -ec '
   grep -Fq "name=\"captcha_reply\"" /tmp/registration.html
 '
 if [[ "$mode" == proxy ]]; then
+  if [[ "${XMPP_ACCOUNT_TESTS:-0}" == 1 ]]; then
+    # Trust the synthetic edge's isolated network so Prosody sees HTTPS.
+    export TRUSTED_PROXY_CIDRS="$(docker network inspect "${project}_default" --format '{{(index .IPAM.Config 0).Subnet}}')"
+    if [[ "$ALLOW_EMAIL_NOTIFY" != 0 ]]; then
+      : "${XMPP_MAIL_IMAGE:?Set test mail image}"
+      mkdir -m 0777 "$certdir/inbox"
+      openssl req -x509 -newkey rsa:2048 -nodes -days 1 -keyout "$certdir/smtp.key" -out "$certdir/smtp.crt" -subj "/CN=smtp.example.org" -addext "subjectAltName=DNS:smtp.example.org" >/dev/null 2>&1
+      chmod 0644 "$certdir/smtp.crt"
+      docker compose -p "$project" run -d --no-deps --use-aliases --name "$mail_container" \
+        -e SSL_CERT_FILE=/fixture/ca.crt -v "$certdir/smtp.crt:/fixture/ca.crt:ro" mail
+      docker run -d --name "$smtp_container" --network "${project}_mail_egress" --network-alias smtp.example.org \
+        --user 0:0 -v "$certdir:/fixture" -v "$PWD/mail/tests/smtp_fixture.py:/smtp_fixture.py:ro" \
+        --entrypoint python3 "$XMPP_MAIL_IMAGE" /smtp_fixture.py
+      for _ in $(seq 1 30); do
+        if docker logs "$mail_container" 2>&1 | grep -q 'mail-worker: ready'; then break; fi
+        sleep 1
+      done
+      docker logs "$mail_container" 2>&1 | grep -q 'mail-worker: ready'
+      if [[ "$ALLOW_EMAIL_NOTIFY" == 1 ]]; then
+        # Fixture-only relay prevents any public delivery, while testing the
+        # real Postfix submission, queue and TLS SMTP transport.
+        docker exec "$mail_container" postconf -e 'relayhost=[smtp.example.org]:1587'
+        docker exec "$mail_container" postfix reload
+      fi
+    fi
+  fi
   docker compose -p "$project" run -d --no-deps --name "$caddy_container" -p 127.0.0.1::80 caddy
   port="$(docker port "$caddy_container" 80/tcp | cut -d: -f2)"
   url="http://127.0.0.1:$port"
@@ -184,11 +213,20 @@ EOF
       sleep 1
     done
     curl --noproxy "*" -kfsS --resolve "xmpp.example.org:$tls_port:127.0.0.1" "https://xmpp.example.org:$tls_port/favicon.svg" -o /dev/null
+    if [[ "${XMPP_ACCOUNT_ONLY:-0}" != 1 ]]; then
     XMPP_TEST_URL="https://xmpp.example.org:$tls_port/admin/" node admin/test-browser.mjs || {
       docker logs --tail 60 "$tls_container" >&2
       docker logs --tail 60 "$test_container" >&2
       exit 1
     }
+    fi
+    if [[ "${XMPP_ACCOUNT_TESTS:-0}" == 1 ]]; then
+      XMPP_TEST_URL="https://xmpp.example.org:$tls_port/admin/" XMPP_TEST_INBOX="$certdir/inbox" node admin/test-accounts.mjs || {
+        docker logs --tail 60 "$test_container" >&2
+        docker logs --tail 15 "$mail_container" >&2 || true
+        exit 1
+      }
+    fi
     docker rm -f "$tls_container" >/dev/null
   fi
 
