@@ -240,12 +240,15 @@ install_web_assets() {
   done
   local tmp_home
   tmp_home="$(mktemp)"
-  sed -e "s|__XMPP_DOMAIN__|${XMPP_DOMAIN}|g" "${ROOT_DIR}/web/index.html.template" > "${tmp_home}"
+  sed -e "s|__XMPP_DOMAIN__|${XMPP_DOMAIN}|g" -e "s|__STACK_RELEASE__|$(cat "${ROOT_DIR}/VERSION")|g" "${ROOT_DIR}/web/index.html.template" > "${tmp_home}"
   install -m 0644 -T "${tmp_home}" "${LANDING_DIR}/index.html"
   rm -f "${tmp_home}"
   install -m 0644 "${ROOT_DIR}/web/robots.txt" "${LANDING_DIR}/robots.txt"
   install -m 0644 "${ROOT_DIR}/web/favicon.svg" "${LANDING_DIR}/favicon.svg"
   install -m 0644 "${ROOT_DIR}/web/favicon.ico" "${LANDING_DIR}/favicon.ico"
+  for asset in theme.css theme.js landing.css; do
+    install -m 0644 "${ROOT_DIR}/web/${asset}" "${LANDING_DIR}/${asset}"
+  done
 }
 
 CERT_DIR="/etc/letsencrypt/live/${LE_CERT_NAME}"

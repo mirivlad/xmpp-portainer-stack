@@ -35,6 +35,12 @@ function el(tag, text, cls) {
 }
 function status(text) {
   $("status").textContent = text;
+  $("status").dataset.state =
+    text === "Подключено"
+      ? "online"
+      : text === "Авторизация"
+        ? "connecting"
+        : "offline";
 }
 function message(text, error = false) {
   $("notice").hidden = !text;
@@ -199,6 +205,13 @@ function table(headers, data) {
     }
     body.append(tr);
   }
+  if (!data.length) {
+    const tr = el("tr");
+    const td = el("td", "Нет данных для отображения", "empty-table");
+    td.colSpan = headers.length;
+    tr.append(td);
+    body.append(tr);
+  }
   t.append(body);
   wrap.append(t);
   return wrap;
@@ -216,15 +229,13 @@ function button(text, fn, cls) {
   return b;
 }
 function formatDuration(s) {
-  s = Number(s);
-  return (
-    Math.floor(s / 86400) +
-    " д " +
-    Math.floor((s % 86400) / 3600) +
-    " ч " +
-    Math.floor((s % 3600) / 60) +
-    " мин"
-  );
+  s = Math.max(0, Math.floor(Number(s)));
+  if (!Number.isFinite(s)) return "—";
+  const parts = [];
+  if (s >= 86400) parts.push(Math.floor(s / 86400) + " д");
+  if (s >= 3600) parts.push(Math.floor((s % 86400) / 3600) + " ч");
+  parts.push(Math.floor((s % 3600) / 60) + " мин");
+  return parts.join(" ");
 }
 function searchable(data, render) {
   const search = el("input", undefined, "search");
@@ -287,31 +298,95 @@ async function navigate(next) {
       if (next === "overview") {
         const n = rows(doc, "overview")[0];
         if (!n) throw new Error("Пустой ответ API");
-        content = el("div");
+        content = el("div", undefined, "overview");
+        const summary = el("section", undefined, "server-summary");
+        const identity = el("div", undefined, "server-identity");
+        const logo = el("img", undefined, "server-logo");
+        logo.src = "/favicon.svg";
+        logo.alt = "";
+        const details = el("div");
+        details.append(
+          el("div", "Локальный узел · XMPP", "eyebrow"),
+          el("h2", attr(n, "host")),
+          el("p", "Prosody " + attr(n, "version"), "server-version"),
+        );
+        identity.append(logo, details);
+        const uptime = el("div", undefined, "metric uptime");
+        uptime.append(
+          el("small", "Время работы сервера"),
+          el("strong", formatDuration(attr(n, "uptime"))),
+          el("span", "С момента запуска Prosody", "metric-description"),
+        );
+        summary.append(identity, uptime);
         const grid = el("div", undefined, "cards");
-        for (const [title, key, format] of [
-          ["Аккаунты", "users"],
-          ["Онлайн", "online"],
-          ["Клиентские сессии", "clients"],
-          ["S2S входящие", "incoming"],
-          ["S2S исходящие", "outgoing"],
-          ["Модули", "modules"],
-          ["Аптайм", "uptime", formatDuration],
+        for (const [title, key, label, destination, hint] of [
+          [
+            "Аккаунты",
+            "users",
+            "USERS",
+            "users",
+            "Зарегистрированные учётные записи",
+          ],
+          [
+            "Онлайн",
+            "online",
+            "ONLINE",
+            "connections",
+            "Подключённые аккаунты",
+          ],
+          [
+            "Клиентские сессии",
+            "clients",
+            "C2S",
+            "connections",
+            "Активные клиентские соединения",
+          ],
+          [
+            "S2S входящие",
+            "incoming",
+            "S2S / IN",
+            "connections",
+            "Входящая федерация",
+          ],
+          [
+            "S2S исходящие",
+            "outgoing",
+            "S2S / OUT",
+            "connections",
+            "Исходящая федерация",
+          ],
+          [
+            "Модули",
+            "modules",
+            "MODULES",
+            "modules",
+            "Модули основного виртуального хоста",
+          ],
         ]) {
-          const c = el("div", undefined, "metric");
+          const c = el("article", undefined, "metric");
+          const top = el("div", undefined, "metric-heading");
+          top.append(el("small", title), el("span", label, "metric-code"));
+          const link = button(
+            "Подробнее →",
+            () => navigate(destination),
+            "metric-link",
+          );
           c.append(
-            el("small", title),
-            el("strong", format ? format(attr(n, key)) : attr(n, key)),
+            top,
+            el("strong", attr(n, key)),
+            el("span", hint, "metric-description"),
+            link,
           );
           grid.append(c);
         }
-        content.append(
-          grid,
-          panel(
-            "Сервер",
-            el("p", attr(n, "host") + " · Prosody " + attr(n, "version")),
-          ),
+        const updated = el(
+          "p",
+          "Снимок данных: " +
+            new Date().toLocaleTimeString("ru-RU") +
+            " · Обновляется по кнопке «Обновить».",
+          "snapshot",
         );
+        content.append(summary, grid, updated);
       }
       if (next === "users") {
         const users = rows(doc, "user")

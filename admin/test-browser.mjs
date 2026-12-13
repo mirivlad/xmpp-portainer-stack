@@ -1,11 +1,15 @@
 import { chromium, firefox } from "playwright";
 import assert from "node:assert/strict";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 const url = process.env.XMPP_TEST_URL;
 if (!url) throw new Error("XMPP_TEST_URL required");
 const domain = new URL(url).hostname;
 if (domain !== "xmpp.example.org")
   throw new Error("Run only against the isolated fixture");
 const timeout = 20000;
+const screenshots = process.env.XMPP_TEST_SCREENSHOTS;
+if (screenshots) await mkdir(screenshots, { recursive: true });
 for (const engine of [chromium, firefox]) {
   const browser = await engine.launch(
     engine === chromium
@@ -47,6 +51,64 @@ for (const engine of [chromium, firefox]) {
         await page.waitForTimeout(1000);
       }
     }
+    const repo = "https://github.com/mirivlad/xmpp-portainer-stack";
+    const landing = await context.newPage();
+    await landing.goto(new URL("/", url).href);
+    assert.equal(
+      await landing.locator("footer a[href='" + repo + "']").count(),
+      1,
+    );
+    assert.equal(
+      await landing.locator("html").getAttribute("data-theme"),
+      "dark",
+    );
+    assert.equal(
+      await landing.locator(".network-visual svg").isVisible(),
+      true,
+    );
+    assert.equal(
+      await landing.locator(".hero a[href='/register/']").isVisible(),
+      true,
+    );
+    if (screenshots)
+      await landing.screenshot({
+        path: join(screenshots, engine.name() + "-landing.png"),
+        fullPage: true,
+      });
+    await landing.locator("[data-theme-toggle]").click();
+    assert.equal(
+      await landing.locator("html").getAttribute("data-theme"),
+      "light",
+    );
+    await landing.setViewportSize({ width: 360, height: 800 });
+    assert.equal(
+      await landing.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      true,
+      "Landing mobile overflow",
+    );
+    await landing.close();
+    await page.reload();
+    assert.equal(
+      await page.locator("html").getAttribute("data-theme"),
+      "light",
+    );
+    assert.equal(
+      await page.locator("footer a[href='" + repo + "']").count(),
+      1,
+    );
+    await page.locator("[data-theme-toggle]").click();
+    assert.equal(await page.locator("html").getAttribute("data-theme"), "dark");
+    await page.setViewportSize({ width: 360, height: 800 });
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      true,
+      "Login mobile overflow",
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
     await page.locator("#jid").fill("admin@" + domain);
     await page.locator("#password").fill("wrong-fixture-password");
     await page.locator("#login-button").click();
@@ -63,6 +125,42 @@ for (const engine of [chromium, firefox]) {
     await page.locator("#dashboard:not([hidden])").waitFor({ timeout });
     await page.locator(".metric").first().waitFor({ timeout });
     assert.equal(await page.locator("#status").textContent(), "Подключено");
+    assert.equal(
+      await page.locator("#status").getAttribute("data-state"),
+      "online",
+    );
+    assert.equal(await page.locator(".cards .metric").count(), 6);
+    assert.equal(await page.locator(".server-summary .uptime").count(), 1);
+    if (screenshots)
+      await page.screenshot({
+        path: join(screenshots, engine.name() + "-dashboard.png"),
+        fullPage: true,
+      });
+
+    await page.setViewportSize({ width: 360, height: 800 });
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      true,
+      "Dashboard mobile overflow",
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.locator(".cards .metric-link").first().click();
+    await page
+      .locator("td")
+      .filter({ hasText: "admin@" + domain })
+      .waitFor({ timeout });
+    await page.setViewportSize({ width: 360, height: 800 });
+    assert.equal(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+      true,
+      "Users mobile overflow",
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
+
     await page.locator('[data-tab="users"]').click();
     await page
       .locator("td")
@@ -162,10 +260,17 @@ for (const engine of [chromium, firefox]) {
     await row.getByRole("button", { name: "Удалить", exact: true }).click();
     await page.locator('#modal input[name="confirm"]').fill("fixture-user");
     await page.locator("#modal-submit").click();
-    await page.locator("#modal:not([open])").waitFor({ state: "attached", timeout });
-    await page.locator("td").filter({ hasText: "admin@" + domain }).waitFor({ timeout });
+    await page
+      .locator("#modal:not([open])")
+      .waitFor({ state: "attached", timeout });
+    await page
+      .locator("td")
+      .filter({ hasText: "admin@" + domain })
+      .waitFor({ timeout });
     await row.waitFor({ state: "detached", timeout });
-    await page.locator("#notice[hidden]").waitFor({ state: "attached", timeout });
+    await page
+      .locator("#notice[hidden]")
+      .waitFor({ state: "attached", timeout });
     assert.equal(await row.count(), 0);
     await page.locator("#logout").click();
     await page.locator("#login-view:not([hidden])").waitFor({ timeout });
