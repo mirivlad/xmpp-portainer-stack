@@ -1,0 +1,8 @@
+FROM alpine:3.22
+LABEL org.opencontainers.image.source="https://github.com/mirivlad/xmpp-portainer-stack"
+LABEL org.opencontainers.image.title="XMPP stack bootstrap assets"
+LABEL org.opencontainers.image.licenses="MIT"
+COPY VERSION /opt/xmpp/VERSION
+COPY register-templates/ /opt/xmpp/register-templates/
+COPY web/ /opt/xmpp/web/
+COPY deploy/Caddyfile /opt/xmpp/deploy/Caddyfile

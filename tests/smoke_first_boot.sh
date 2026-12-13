@@ -22,20 +22,16 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Use the revision under test rather than main, which may not have new assets yet.
-# Never call Let's Encrypt in CI.
-export ASSETS_REF="${ASSETS_REF:-${GITHUB_SHA:-main}}"
+# CI builds the image from the exact checkout. No GitHub raw downloads.
+: "${XMPP_BOOTSTRAP_IMAGE:?Build Dockerfile.bootstrap and set XMPP_BOOTSTRAP_IMAGE for the test}"
 docker compose -p "$project" run --rm --no-deps bootstrap
 docker compose -p "$project" run --rm --no-deps bootstrap
-# Local development can exercise an uncommitted Caddyfile without publishing it.
-# CI always uses the assets fetched from the revision under test.
-if [[ "${LOCAL_CADDYFILE:-false}" == true ]]; then
-  test -z "${CI:-}"
-  docker run --rm --network none -v "$PWD/deploy/Caddyfile:/src/Caddyfile:ro" \
-    -v "${project}_caddy_files:/dest" alpine:3.22 cp /src/Caddyfile /dest/Caddyfile
-fi
 if POSTGRES_PASSWORD=ci-different-password docker compose -p "$project" run --rm --no-deps bootstrap; then
   echo "Bootstrap must reject a different existing PostgreSQL secret" >&2
+  exit 1
+fi
+if docker compose -p "$project" run --rm --no-deps -e STACK_RELEASE=0.0.0 bootstrap; then
+  echo "Bootstrap must reject an image from a different release" >&2
   exit 1
 fi
 docker run --rm --network none -v "${project}_web_site:/site:ro" alpine:3.22 sh -ec '
