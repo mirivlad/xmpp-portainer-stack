@@ -446,3 +446,9 @@ dialog .actions {
     font-size: 11px;
   }
 }
+.mail-form { max-width: 720px; }
+.mail-check { display:flex; align-items:center; gap:10px; }
+.mail-check input { flex:none; margin:0; }
+.dns-record { padding:14px 0; border-top:1px solid var(--edge); }
+.dns-record h3 { overflow-wrap:anywhere; }
+.dns-record pre { font-family:var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; color:var(--accent); }

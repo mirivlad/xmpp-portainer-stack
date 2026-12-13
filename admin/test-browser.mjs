@@ -7,7 +7,109 @@ if (!url) throw new Error("XMPP_TEST_URL required");
 const domain = new URL(url).hostname;
 if (domain !== "xmpp.example.org")
   throw new Error("Run only against the isolated fixture");
-const timeout = 20000;
+// UI connection deadline is 20 seconds; wait beyond it to diagnose the
+// actual terminal message rather than racing the UI timer.
+const timeout = 30000;
+const pathOnly = (value) => {
+  try {
+    return new URL(value).pathname;
+  } catch {
+    return "<invalid URL>";
+  }
+};
+function monitor(page, events, errors) {
+  const add = (value) => {
+    if (events.length < 100) events.push(value);
+  };
+  page.on("pageerror", (error) => {
+    errors.push(error.name);
+    add("pageerror: " + error.name);
+  });
+  page.on("requestfailed", (request) =>
+    add(
+      "request failed: " +
+        pathOnly(request.url()) +
+        " " +
+        request.failure()?.errorText,
+    ),
+  );
+  page.on("response", (response) => {
+    if (response.status() >= 400)
+      add("HTTP " + response.status() + " " + pathOnly(response.url()));
+  });
+  page.on("websocket", (socket) => {
+    add("WebSocket created: " + pathOnly(socket.url()));
+    // Record frame counts only; never record SASL, credentials or message contents.
+    let sent = 0,
+      received = 0;
+    socket.on("framesent", () => {
+      sent++;
+      if (sent <= 3) add("WebSocket sent frame " + sent);
+    });
+    socket.on("framereceived", () => {
+      received++;
+      if (received <= 3) add("WebSocket received frame " + received);
+    });
+    socket.on("socketerror", () => add("WebSocket transport error"));
+    socket.on("close", () =>
+      add("WebSocket closed: sent=" + sent + ", received=" + received),
+    );
+  });
+}
+async function checkWebSocket(page, domain) {
+  // Probe from the actual admin page, with the same CSP, hostname, port,
+  // certificate and reverse proxies as Strophe. No authentication is sent.
+  const result = await page.evaluate(
+    (host) =>
+      new Promise((resolve) => {
+        const url = new URL("/xmpp-websocket", location.href);
+        url.protocol = "wss:";
+        let socket;
+        let finished = false;
+        const finish = (status) => {
+          if (finished) return;
+          finished = true;
+          clearTimeout(timer);
+          if (socket) {
+            try {
+              socket.close();
+            } catch {}
+          }
+          resolve(status);
+        };
+        const timer = setTimeout(() => finish("timeout"), 5000);
+        try {
+          socket = new WebSocket(url.href, "xmpp");
+        } catch {
+          finish("constructor-error");
+          return;
+        }
+        socket.onopen = () => {
+          socket.send(
+            '<open xmlns="urn:ietf:params:xml:ns:xmpp-framing" to="' +
+              host +
+              '" version="1.0"/>',
+          );
+        };
+        socket.onmessage = (event) => {
+          const doc = new DOMParser().parseFromString(event.data, "text/xml");
+          if (
+            doc.getElementsByTagNameNS(
+              "urn:ietf:params:xml:ns:xmpp-sasl",
+              "mechanism",
+            ).length
+          ) {
+            socket.send('<close xmlns="urn:ietf:params:xml:ns:xmpp-framing"/>');
+            finish("ok");
+          }
+        };
+        socket.onerror = () => finish("transport-error");
+        socket.onclose = () => finish("closed-before-features");
+      }),
+    domain,
+  );
+  assert.equal(result, "ok", "Browser WebSocket/SASL features preflight");
+}
 const screenshots = process.env.XMPP_TEST_SCREENSHOTS;
 if (screenshots) await mkdir(screenshots, { recursive: true });
 for (const engine of [chromium, firefox]) {
@@ -16,7 +118,7 @@ for (const engine of [chromium, firefox]) {
       ? {
           ...(process.env.XMPP_TEST_CHROME
             ? { executablePath: process.env.XMPP_TEST_CHROME }
-            : {}),
+            : { channel: "chromium" }),
           args: [
             "--host-resolver-rules=MAP xmpp.example.org 127.0.0.1",
             "--no-proxy-server",
@@ -30,6 +132,10 @@ for (const engine of [chromium, firefox]) {
           },
         },
   );
+  const events = [],
+    errors = [];
+  let page;
+  console.log(engine.name() + ": starting browser integration test");
   try {
     const context = await browser.newContext({
       ignoreHTTPSErrors: true,
@@ -39,9 +145,8 @@ for (const engine of [chromium, firefox]) {
         origin: new URL(url).origin,
       },
     });
-    const page = await context.newPage();
-    const errors = [];
-    page.on("pageerror", (err) => errors.push(err.message));
+    page = await context.newPage();
+    monitor(page, events, errors);
     for (let attempt = 0; ; attempt++) {
       try {
         await page.goto(url);
@@ -109,13 +214,25 @@ for (const engine of [chromium, firefox]) {
       "Login mobile overflow",
     );
     await page.setViewportSize({ width: 1280, height: 800 });
+    await page.waitForFunction(
+      () => !document.getElementById("login-button").disabled,
+      {},
+      { timeout },
+    );
+    await checkWebSocket(page, domain);
+    console.log(engine.name() + ": WebSocket preflight passed");
     await page.locator("#jid").fill("admin@" + domain);
     await page.locator("#password").fill("wrong-fixture-password");
     await page.locator("#login-button").click();
     await page
       .locator("#login-message")
-      .filter({ hasText: "Неверный" })
+      .filter({ hasText: /\S/ })
       .waitFor({ timeout });
+    assert.equal(
+      await page.locator("#login-message").textContent(),
+      "Неверный JID или пароль",
+      "Expected SASL authentication failure, not transport failure",
+    );
     await page.locator("#password").fill("ci-only");
     // Two submit events in the same tick must create one connection only.
     await page.locator("#login-form").evaluate((form) => {
@@ -192,7 +309,13 @@ for (const engine of [chromium, firefox]) {
       .waitFor({ state: "attached", timeout });
     // Attempt ordinary-account login and API operation on the same origin.
     const other = await context.newPage();
+    monitor(other, events, errors);
     await other.goto(url);
+    await other.waitForFunction(
+      () => !document.getElementById("login-button").disabled,
+      {},
+      { timeout },
+    );
     await other.locator("#jid").fill("fixture-user@" + domain);
     await other.locator("#password").fill("fixture-new-password");
     await other.locator("#login-button").click();
@@ -279,6 +402,24 @@ for (const engine of [chromium, firefox]) {
       engine.name() +
         ": login, retry, duplicate-submit, user CRUD, authorization, navigation, logout OK",
     );
+  } catch (error) {
+    console.error(
+      engine.name() + ": browser failure; events:",
+      JSON.stringify(events),
+    );
+    if (page && !page.isClosed()) {
+      // Only application status and known UI state, never input values.
+      const state = await page
+        .evaluate(() => ({
+          status: document.getElementById("status")?.textContent,
+          loginMessage: document.getElementById("login-message")?.textContent,
+          loginDisabled: document.getElementById("login-button")?.disabled,
+          dashboardVisible: !document.getElementById("dashboard")?.hidden,
+        }))
+        .catch(() => null);
+      console.error("Browser state:", JSON.stringify(state));
+    }
+    throw error;
   } finally {
     await browser.close();
   }

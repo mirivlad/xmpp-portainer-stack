@@ -12,6 +12,7 @@ const titles = {
   rooms: "Конференции",
   modules: "Модули",
   commands: "Команды Prosody",
+  mail: "Почта и аккаунты",
 };
 let conn = null,
   generation = 0,
@@ -75,7 +76,7 @@ function stop(error = "") {
   modalAction = null;
   loginUI(error);
 }
-function iq(builder) {
+function iq(builder, timeout = 12000) {
   const current = conn;
   if (!current?.authenticated)
     return Promise.reject(new Error("Нет соединения"));
@@ -90,7 +91,7 @@ function iq(builder) {
         )[0]?.textContent;
         reject(new Error(t || "Сервер отклонил запрос или не ответил"));
       },
-      12000,
+      timeout,
     ),
   );
 }
@@ -178,6 +179,8 @@ $("login-form").addEventListener("submit", (e) => {
     }
   });
 });
+// Only enable submission once the XMPP handler is installed.
+$("login-button").disabled = false;
 $("logout").addEventListener("click", () => stop());
 window.addEventListener("pagehide", () => {
   if (conn) {
@@ -293,6 +296,8 @@ async function navigate(next) {
     let content;
     if (next === "commands") {
       content = await commandList();
+    } else if (next === "mail") {
+      content = await mailPanel();
     } else {
       const doc = await query(next);
       if (next === "overview") {
@@ -711,4 +716,147 @@ async function runCommand(to, node, session, values) {
     $("view").replaceChildren(panel("Результат", result));
     message("Команда завершена");
   }
+}
+
+// Operator mail configuration uses the same authenticated XMPP connection.
+// Only the configured root operator can change settings; server verifies the
+// current password independently of browser permissions.
+const MAIL_NS = "urn:xmpp-stack:mail:1";
+async function mailRequest(action, data, password) {
+  const b = $iq({type: data === undefined ? "get" : "set", to: domain}).c("query", {xmlns: MAIL_NS, action});
+  if (data !== undefined) b.c("data").t(JSON.stringify(data)).up().c("password").t(password || "");
+  const doc = await iq(b, action === "dns-check" ? 30000 : 15000);
+  const payload = doc.getElementsByTagNameNS(MAIL_NS, "data")[0]?.textContent;
+  if (!payload) throw new Error("Пустой ответ почтового API");
+  return JSON.parse(payload);
+}
+function mailField(label, name, value = "", type = "text", required = true) {
+  const l = el("label", label), input = el("input");
+  input.name = name;
+  input.type = type;
+  input.required = required;
+  input.value = value;
+  if (type === "password") input.autocomplete = "off";
+  l.append(input);
+  return l;
+}
+function mailSelect(label, name, values, current) {
+  const l = el("label", label), select = el("select");
+  select.name = name;
+  for (const [v,t] of values) {const option=el("option",t);option.value=v;option.selected=v===current;select.append(option);}
+  l.append(select);return l;
+}
+function mailCheck(label,name,value) {
+  const l=el("label",undefined,"mail-check"), input=el("input");
+  input.type="checkbox";input.name=name;input.checked=Boolean(value);
+  l.append(input,document.createTextNode(label));return l;
+}
+function mailForm(fields, label, action) {
+  const f=el("form",undefined,"mail-form");f.method="post";
+  const submit=el("button",label,"primary");submit.type="submit";
+  const feedback=el("p");feedback.setAttribute("role","status");
+  f.append(...fields,submit,feedback);
+  f.addEventListener("submit",async e=>{
+    e.preventDefault();if(submit.disabled)return;
+    const values=Object.fromEntries(new FormData(f));
+    f.querySelectorAll('input[type="password"]').forEach(i=>i.value="");
+    submit.disabled=true;feedback.textContent="";
+    try { await action(values,f); }
+    catch(e){feedback.textContent=e.message;feedback.className="danger";}
+    finally{submit.disabled=false;}
+  });
+  return f;
+}
+async function mailPanel() {
+  const state=await mailRequest("status");
+  const content=el("div");
+  const summary=el("div");
+  summary.append(el("p",["Почта выключена","Собственный исходящий SMTP","Внешний SMTP"][state.mode]||"Неизвестный режим"),
+    el("p",state.policy.ready?"Получение тестового письма подтверждено.":"Доставка ещё не подтверждена."));
+  if(state.mode===0){
+    summary.append(el("p","Чтобы включить почту, установите ALLOW_EMAIL_NOTIFY=1 (собственный MTA) или 2 (внешний SMTP) в Portainer и обновите стек. Настройки выполняются здесь."));
+    content.append(panel("Почтовая подсистема",summary));return content;
+  }
+  if(!state.worker)summary.append(el("p","Почтовый компонент недоступен. Проверьте контейнер mail.","danger"));
+  else{
+    const q=state.worker.queue||{};
+    summary.append(el("p","Очередь: "+(q.queued||0)+" · Повтор: "+(q.retrying||0)+" · Ошибки: "+(q.failed||0)+" · SMTP принято: "+(q.accepted||0)+" · Передано Postfix: "+(q.handed_off||0)));
+    summary.append(el("p","Принятие SMTP и получение письма — разные состояния.","muted"));
+  }
+  content.append(panel("Почтовая подсистема",summary));
+  if(!state.root||!state.worker)return content;
+  let cfg={};
+  try {cfg=(await mailRequest("config")).config||{};}catch(e){summary.append(el("p",e.message,"danger"));return content;}
+  const sender=[mailField("Адрес отправителя","from_address",cfg.from_address||"noreply@"+domain,"email"),mailField("Имя отправителя","from_name",cfg.from_name||"XMPP Server")];
+  const rootPassword=()=>mailField("Текущий пароль главного оператора","operator_password","","password");
+  let fields;
+  if(state.mode===2){
+    fields=[mailSelect("Провайдер","preset",[["custom","Другой SMTP / корпоративный relay"],["gmail","Gmail / Workspace"],["yandex","Яндекс Почта / 360"]],"custom"),
+      mailField("SMTP-сервер","host",cfg.host||""),mailField("Порт","port",cfg.port||587,"number"),
+      mailSelect("Шифрование","security",[["starttls","STARTTLS"],["tls","TLS (implicit)"]],cfg.security||"starttls"),
+      mailField("Логин (пусто без авторизации)","username",cfg.username||"","text",false),
+      mailSelect("Пароль SMTP","password_action",[["keep","Сохранить существующий"],["replace","Задать новый / пароль приложения"],["clear","Без авторизации"]],cfg.password_set?"keep":"replace"),
+      mailField("Новый пароль SMTP (только при замене)","password","","password",false),...sender,rootPassword()];
+  }else{
+    fields=[...sender,mailField("Имя MTA (EHLO)","mta_name","mail."+domain),mailField("Подтверждённый публичный исходящий IPv4","outbound_ip",cfg.outbound_ip||""),mailField("Селектор DKIM","selector",cfg.selector||"xmpp"),rootPassword()];
+    fields.find(x=>x.querySelector('[name="mta_name"]')).querySelector("input").readOnly=true;
+  }
+  const configForm=mailForm(fields,"Сохранить настройки",async d=>{
+    const pw=d.operator_password;delete d.operator_password;
+    if(state.mode===2){delete d.preset;d.port=Number(d.port);}
+    await mailRequest("config",d,pw);
+    if(tab==="mail")await navigate("mail");
+  });
+  if(state.mode===2){
+    configForm.elements.preset.addEventListener("change",()=>{
+      const preset=configForm.elements.preset.value;
+      if(preset==="custom")return;
+      configForm.elements.host.value=preset==="gmail"?"smtp.gmail.com":"smtp.yandex.com";
+      configForm.elements.port.value=preset==="gmail"?587:465;
+      configForm.elements.security.value=preset==="gmail"?"starttls":"tls";
+      configForm.elements.password_action.value="replace";
+    });
+  }
+  const configBody=el("div");
+  configBody.append(el("p",state.mode===2?"Для Gmail и Яндекса обычно нужен пароль приложения. Проверьте разрешение SMTP и адрес отправителя у провайдера. TLS обязателен.":"Нужны публичный IPv4, доступный исходящий TCP 25 и возможность настройки PTR. Не открывайте входящий порт 25. Адрес исходящего трафика может отличаться от адреса XMPP."));
+  configBody.append(configForm);content.append(panel("Настройки доставки",configBody));
+  if(state.mode===1&&cfg.from_address){
+    const dns=el("div"), rows=(await mailRequest("dns")).records||[];
+    dns.append(el("p","Копируйте значения в DNS-панель. Не создавайте второй SPF и не ослабляйте действующий или унаследованный DMARC. PTR настраивает владелец IP."));
+    for(const r of rows){
+      const p=el("div",undefined,"dns-record");
+      p.append(el("h3",r.type+" · "+r.name),el("pre",r.value,"prewrap"),el("p",r.note),
+        button("Копировать значение",async()=>{try{await navigator.clipboard.writeText(r.value);message("Скопировано");}catch{message("Не удалось скопировать. Выделите текст вручную.",true);}}));
+      dns.append(p);
+    }
+    const checks=el("div");const check=button("Проверить DNS",async()=>{
+      check.disabled=true;checks.textContent="Проверка…";
+      try{const response=await mailRequest("dns-check");checks.replaceChildren(table(["Тип","Имя","Состояние","Найдено"],(response.checks||[]).map(r=>[r.type,r.name,r.status,(r.observed||[]).join("\n")])));}
+      catch(e){checks.textContent=e.message;}finally{check.disabled=false;}
+    });
+    dns.append(check,checks);content.append(panel("DNS для этого сервера",dns));
+  }
+  if(state.worker.configured){
+    const test=mailForm([mailField("Куда отправить тестовое письмо","email","","email"),rootPassword()],"Отправить тестовое письмо",async d=>{
+      await mailRequest("test",{email:d.email},d.operator_password);
+      message("Запрос на отправку создан. Откройте ссылку из письма и подтвердите получение, затем обновите этот раздел.");
+    });
+    content.append(panel("Проверка доставки",test));
+  }
+  const p=state.policy;
+  const policy=mailForm([mailCheck("Требовать подтверждения почты при регистрации","require_email",p.require_email),
+    mailCheck("Разрешить самостоятельный сброс пароля","reset",p.reset),
+    mailCheck("Отправлять приветственное письмо","welcome",p.welcome),
+    mailCheck("Уведомлять об изменении пароля","notify",p.notify),
+    mailCheck("Требовать уникальный почтовый адрес","unique",p.unique),
+    mailField("Срок подтверждения (секунды, 3600–172800)","verify_ttl",p.verify_ttl,"number"),
+    mailField("Срок сброса (секунды, 900–3600)","reset_ttl",p.reset_ttl,"number"),rootPassword()],
+    "Сохранить политику",async (d,f)=>{
+      const data={};for(const k of ["require_email","reset","welcome","notify","unique"])data[k]=f.elements[k].checked;
+      data.verify_ttl=Number(d.verify_ttl);data.reset_ttl=Number(d.reset_ttl);
+      await mailRequest("policy",data,d.operator_password);message("Политика сохранена.");
+    });
+  if(!p.ready)policy.prepend(el("p","Сначала подтвердите получение тестового письма. Обязательная проверка не отключается автоматически при сбое доставки.","muted"));
+  content.append(panel("Политика регистрации и восстановления",policy));
+  return content;
 }

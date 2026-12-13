@@ -2,12 +2,13 @@
 # Does not require host Nginx, Certbot, or bind mounts to Git checkout paths.
 services:
   bootstrap:
-    image: ${XMPP_BOOTSTRAP_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v1.2.0}
+    image: ${XMPP_BOOTSTRAP_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v1.3.0}
     network_mode: none
     restart: "no"
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN to a public DNS hostname}
-      STACK_RELEASE: "1.2.0"
+      STACK_RELEASE: "1.3.0"
+      ALLOW_EMAIL_NOTIFY: ${ALLOW_EMAIL_NOTIFY:-0}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_LISTENING_IP: ${TURN_LISTENING_IP:-}
@@ -20,6 +21,7 @@ services:
       - web_site:/srv/www
       - web_register:/srv/register
       - caddy_files:/srv/caddy
+      - mail_service:/mail-service
     entrypoint: ["/bin/sh", "-ec"]
     command:
       - |
@@ -49,6 +51,19 @@ services:
         }
         secret postgres-password "$$POSTGRES_PASSWORD"
         secret turn-secret "$$TURN_SECRET"
+        case "$$ALLOW_EMAIL_NOTIFY" in 0|1|2) ;; *) echo "Invalid ALLOW_EMAIL_NOTIFY" >&2; exit 1;; esac
+        mkdir -p /mail-service
+        chmod 0755 /mail-service
+        if [ ! -s /mail-service/token ]; then
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /mail-service/token.tmp
+          chmod 0644 /mail-service/token.tmp
+          mv /mail-service/token.tmp /mail-service/token
+        fi
+        if [ ! -s /srv/caddy/account-proxy-token ]; then
+          od -An -N32 -tx1 /dev/urandom | tr -d ' \n' > /srv/caddy/account-proxy-token.tmp
+          chmod 0644 /srv/caddy/account-proxy-token.tmp
+          mv /srv/caddy/account-proxy-token.tmp /srv/caddy/account-proxy-token
+        fi
         # All files come from the versioned image, not a mutable remote branch.
         # Validate the complete bundle before changing the existing asset volumes.
         for item in register success simplecaptcha hcaptcha recaptcha; do
@@ -91,6 +106,13 @@ services:
         done
         fetch deploy/Caddyfile /srv/caddy/Caddyfile
         fetch deploy/mod_stack_admin.lua /srv/caddy/prosody/mod_stack_admin.lua
+        fetch deploy/mod_stack_accounts.lua /srv/caddy/prosody/mod_stack_accounts.lua
+        mkdir -p /srv/www/account
+        chmod 0755 /srv/www/account
+        for item in index.html app.js style.css; do
+          fetch "web/account/$$item" "/srv/www/account/$$item"
+        done
+        fetch VERSION /srv/www/account/version.txt
         {
           printf '%s\n' 'log-file=stdout' 'listening-port=3478' 'fingerprint' \
             'use-auth-secret' "realm=turn.$$XMPP_DOMAIN" \
@@ -139,7 +161,7 @@ services:
         condition: service_completed_successfully
     environment:
       # Recreate the web service when the release changes.
-      STACK_RELEASE: "1.2.0"
+      STACK_RELEASE: "1.3.0"
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:-}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
@@ -178,6 +200,8 @@ services:
         esac
         # The proxy options are a multiline Caddyfile environment substitution.
         export PROXY_OPTIONS="$$(printf '%b' "$$PROXY_OPTIONS")"
+        export ACCOUNT_PROXY_TOKEN="$$(cat /etc/caddy/account-proxy-token)"
+        test "$${#ACCOUNT_PROXY_TOKEN}" -eq 64
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     ports:
       - "${CADDY_HTTP_BIND:-80}:80"
@@ -202,8 +226,9 @@ services:
         condition: service_started
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
-      STACK_RELEASE: "1.2.0"
+      STACK_RELEASE: "1.3.0"
       XMPP_ADMIN_USER: ${XMPP_ADMIN_USER:-admin}
+      ALLOW_EMAIL_NOTIFY: ${ALLOW_EMAIL_NOTIFY:-0}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
       EXTERNAL_CERT_LINEAGE: ${EXTERNAL_CERT_LINEAGE:-.}
       XMPP_ADMIN_PASSWORD: ${XMPP_ADMIN_PASSWORD:?Set XMPP_ADMIN_PASSWORD}
@@ -218,8 +243,12 @@ services:
       - web_register:/register-templates:ro
       - caddy_files:/stack-assets:ro
       - runtime_secrets:/run/xmpp-secrets:ro
+      - mail_service:/run/mail-service:ro
+    networks:
+      - default
+      - mail_control
     healthcheck:
-      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/5222' && wget -q --tries=1 --timeout=3 --header=\"Host: $$XMPP_DOMAIN\" -O /dev/null http://127.0.0.1:5280/register/"]
+      test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/5222' && wget -q --tries=1 --timeout=3 --header=\"Host: $$XMPP_DOMAIN\" -O /dev/null http://127.0.0.1:5280/account-api/health"]
       interval: 30s
       timeout: 10s
       retries: 5
@@ -253,6 +282,8 @@ services:
         }
         install_module mod_register_web 47-1 https://modules.prosody.im/rocks/mod_register_web-47-1.src.rock
         test -r /stack-assets/prosody/mod_stack_admin.lua
+        test -r /stack-assets/prosody/mod_stack_accounts.lua
+        case "$$ALLOW_EMAIL_NOTIFY" in 0|1|2) ;; *) exit 1;; esac
 
         cat > /etc/prosody/prosody.cfg.lua <<EOF
         plugin_paths = { "/stack-assets/prosody" }
@@ -264,14 +295,16 @@ services:
           "vcard4"; "vcard_legacy"; "csi_simple"; "ping";
           "time"; "uptime"; "version"; "mam";
           "admin_adhoc"; "admin_shell";
-          "bosh"; "websocket"; "stack_admin";
+          "bosh"; "websocket"; "stack_admin"; "stack_accounts";
           "cloud_notify"; "turn_external"; "register_web";
         }
         authentication = "internal_hashed"
         allow_registration = false
         register_web_title = "Регистрация на $${XMPP_DOMAIN}"
         register_web_template = "/register-templates"
-        http_paths = { register_web = "/register" }
+        http_paths = { register_web = "/register"; stack_accounts = "/account-api" }
+        stack_email_mode = $$ALLOW_EMAIL_NOTIFY
+        stack_root_operator = "$$XMPP_ADMIN_USER"
         min_seconds_between_registrations = 60
         registration_throttle_max = 2
         registration_throttle_period = 3600
@@ -366,6 +399,25 @@ services:
         ) &
         exec /entrypoint.sh prosody -F
 
+  mail:
+    image: ${XMPP_MAIL_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-mail:v1.3.0}
+    restart: on-failure:5
+    environment:
+      ALLOW_EMAIL_NOTIFY: ${ALLOW_EMAIL_NOTIFY:-0}
+      XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
+      STACK_RELEASE: "1.3.0"
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    volumes:
+      - mail_service:/run/mail-service:ro
+      - mail_state:/var/lib/xmpp-mail
+      - mail_keys:/var/lib/xmpp-mail-keys
+    networks:
+      - mail_control
+      - mail_egress
+    stop_grace_period: 25s
+
   turn:
     container_name: ${TURN_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-xmpp}-turn-1}
     image: coturn/coturn:4.17.2
@@ -375,18 +427,24 @@ services:
         condition: service_completed_successfully
     network_mode: host
     environment:
-      STACK_RELEASE: "1.2.0"
+      STACK_RELEASE: "1.3.0"
     volumes:
       - runtime_secrets:/run/xmpp-secrets:ro
       - turn_data:/var/lib/coturn
     command: ["-c", "/run/xmpp-secrets/turnserver.conf"]
 
 networks:
+  mail_control:
+    internal: true
+  mail_egress:
   default:
     name: ${XMPP_NETWORK_NAME:-${COMPOSE_PROJECT_NAME:-xmpp}_default}
     external: ${XMPP_NETWORK_EXTERNAL:-false}
 
 volumes:
+  mail_service:
+  mail_state:
+  mail_keys:
   xmpp_db:
   xmpp_data:
   xmpp_certs:

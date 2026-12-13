@@ -80,9 +80,9 @@
 </dl></aside></div>
 </section>
 <section class="section" id="room"><div class="room"><div><div class="kicker">04 / Точка встречи</div><h2>Общий чат сервера.</h2><p>Проверь связь, задай вопрос или просто поздоровайся.</p><code>mirv@conference.__XMPP_DOMAIN__</code></div><a class="btn primary" href="xmpp:mirv@conference.__XMPP_DOMAIN__?join">Войти в комнату →</a></div></section>
-<section class="section rules"><div class="kicker">05 / Правила</div><h2>Сервер для людей, не для спама.</h2><p>Независимый некоммерческий XMPP-узел для обычного общения. Массовые регистрации, спам и злоупотребления могут привести к блокировке аккаунта.</p><p>Файлы хранятся ограниченное время. Восстановления пароля через почту сейчас нет — сохрани пароль у себя.</p></section>
+<section class="section rules"><div class="kicker">05 / Правила</div><h2>Сервер для людей, не для спама.</h2><p>Независимый некоммерческий XMPP-узел для обычного общения. Массовые регистрации, спам и злоупотребления могут привести к блокировке аккаунта.</p><p>Файлы хранятся ограниченное время. В личном кабинете можно управлять аккаунтом. Восстановление пароля доступно при настроенной почтовой подсистеме и подтверждённом адресе.</p></section>
 </main>
-<footer class="site-footer"><span>XMPP Stack __STACK_RELEASE__ · powered by Prosody · __XMPP_DOMAIN__</span><div class="footer-links"><a href="https://github.com/mirivlad/xmpp-portainer-stack">Исходный код на GitHub ↗</a><a href="/admin/">Управление</a></div></footer>
+<footer class="site-footer"><span>XMPP Stack __STACK_RELEASE__ · powered by Prosody · __XMPP_DOMAIN__</span><div class="footer-links"><a href="https://github.com/mirivlad/xmpp-portainer-stack">Исходный код на GitHub ↗</a><a href="/account/">Личный кабинет</a><a href="/admin/">Управление</a></div></footer>
 </div>
 </body>
 </html>

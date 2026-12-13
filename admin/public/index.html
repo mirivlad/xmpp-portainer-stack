@@ -40,7 +40,7 @@
         <div class="eyebrow">PROSODY / CONTROL DECK</div>
         <h1>Панель управления</h1>
         <p>Войдите под локальной учётной записью оператора XMPP.</p>
-        <form id="login-form">
+        <form id="login-form" method="post">
           <label
             >JID<input
               id="jid"
@@ -53,11 +53,12 @@
               type="password"
               autocomplete="current-password"
               required /></label
-          ><button class="primary" id="login-button" type="submit">
+          ><button class="primary" id="login-button" type="submit" disabled>
             Подключиться
           </button>
         </form>
         <p id="login-message" role="alert"></p>
+        <noscript>Для подключения необходимо включить JavaScript.</noscript>
         <small
           >Защищённое подключение XMPP WebSocket. Пароль не сохраняется в
           браузерном хранилище.</small
@@ -70,7 +71,7 @@
           ><button data-tab="connections">Соединения</button
           ><button data-tab="rooms">Конференции</button
           ><button data-tab="modules">Модули</button
-          ><button data-tab="commands">Команды</button>
+          ><button data-tab="commands">Команды</button><button data-tab="mail">Почта</button>
         </nav>
         <div class="content">
           <div class="toolbar">

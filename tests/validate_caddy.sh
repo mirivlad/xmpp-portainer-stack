@@ -13,6 +13,7 @@ for mode in standalone proxy external; do
   fi
   if [[ "$mode" == external ]]; then admin=admin_external; fi
   docker run --rm --network none \
+    -e ACCOUNT_PROXY_TOKEN=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef \
     -e XMPP_DOMAIN=xmpp.example.org \
     -e ADMIN_HTTP_USER=admin \
     -e ADMIN_BASIC_HASH=testhash \

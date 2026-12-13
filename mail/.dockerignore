@@ -1,0 +1,8 @@
+**
+!Dockerfile
+!core.py
+!direct.py
+!worker.py
+!tests/
+!tests/*.py
+!entrypoint.sh

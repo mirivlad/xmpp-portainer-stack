@@ -58,15 +58,29 @@ jobs:
             org.opencontainers.image.version=${{ github.ref_name }}
             org.opencontainers.image.revision=${{ github.sha }}
 
+      - name: Build and publish versioned mail service
+        uses: docker/build-push-action@v6
+        with:
+          context: mail
+          file: mail/Dockerfile
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ghcr.io/mirivlad/xmpp-portainer-stack-mail:${{ github.ref_name }}
+          labels: |
+            org.opencontainers.image.version=${{ github.ref_name }}
+            org.opencontainers.image.revision=${{ github.sha }}
+
       - name: Verify unauthenticated registry access
         run: |
           set -euo pipefail
-          image="ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:$GITHUB_REF_NAME"
           anonymous="$(mktemp -d)"
-          if ! DOCKER_CONFIG="$anonymous" docker manifest inspect "$image" >/dev/null; then
-            echo "::error::Make the GHCR package public in package settings, then rerun the release. stable has not been advanced."
-            exit 1
-          fi
+          for component in bootstrap mail; do
+            image="ghcr.io/mirivlad/xmpp-portainer-stack-$component:$GITHUB_REF_NAME"
+            if ! DOCKER_CONFIG="$anonymous" docker manifest inspect "$image" >/dev/null; then
+              echo "::error::Make the $component GHCR package public in package settings, then rerun the release. stable has not been advanced."
+              exit 1
+            fi
+          done
 
       - name: Publish GitHub release
         env:
