@@ -2,11 +2,12 @@
 # Does not require host Nginx, Certbot, or bind mounts to Git checkout paths.
 services:
   bootstrap:
-    image: alpine:3.22
+    image: ${XMPP_BOOTSTRAP_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v1.0.0}
+    network_mode: none
     restart: "no"
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN to a public DNS hostname}
-      ASSETS_REF: ${ASSETS_REF:-main}
+      STACK_RELEASE: "1.0.0"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_LISTENING_IP: ${TURN_LISTENING_IP:-}
@@ -26,9 +27,10 @@ services:
         case "$$XMPP_DOMAIN" in
           ""|*[!a-zA-Z0-9.-]*|.*|*.) echo "Invalid XMPP_DOMAIN" >&2; exit 1;;
         esac
-        case "$$ASSETS_REF" in
-          ""|*[!a-zA-Z0-9._-]*) echo "Invalid ASSETS_REF" >&2; exit 1;;
-        esac
+        test "$$(cat /opt/xmpp/VERSION)" = "$$STACK_RELEASE" || {
+          echo "Bootstrap image and Compose release do not match" >&2
+          exit 1
+        }
         mkdir -p /runtime/secrets /srv/www /srv/register /srv/caddy
         secret() {
           if [ -s "/runtime/secrets/$$1" ]; then
@@ -47,9 +49,17 @@ services:
         }
         secret postgres-password "$$POSTGRES_PASSWORD"
         secret turn-secret "$$TURN_SECRET"
-        base="https://raw.githubusercontent.com/mirivlad/xmpp-portainer-stack/$$ASSETS_REF"
+        # All files come from the versioned image, not a mutable remote branch.
+        # Validate the complete bundle before changing the existing asset volumes.
+        for item in register success simplecaptcha hcaptcha recaptcha; do
+          test -s "/opt/xmpp/register-templates/$$item.html"
+        done
+        for item in index.html.template robots.txt favicon.svg favicon.ico; do
+          test -s "/opt/xmpp/web/$$item"
+        done
+        test -s /opt/xmpp/deploy/Caddyfile
         fetch() {
-          wget -q -T 20 -O "$$2.tmp" "$$base/$$1"
+          cp "/opt/xmpp/$$1" "$$2.tmp"
           test -s "$$2.tmp"
           chmod 0644 "$$2.tmp"
           mv -f "$$2.tmp" "$$2"
@@ -82,7 +92,7 @@ services:
           fi
         } > /runtime/secrets/turnserver.conf
         chmod 0644 /runtime/secrets/turnserver.conf
-        echo "Bootstrap completed."
+        echo "Bootstrap completed (stack $$STACK_RELEASE)."
 
   db:
     container_name: ${DB_CONTAINER_NAME:-${COMPOSE_PROJECT_NAME:-xmpp}-db-1}
@@ -111,8 +121,8 @@ services:
       bootstrap:
         condition: service_completed_successfully
     environment:
-      # Recreate Caddy when bootstrap loads a new asset/config revision.
-      ASSETS_REF: ${ASSETS_REF:-main}
+      # Recreate the web service when the release changes.
+      STACK_RELEASE: "1.0.0"
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:-}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
@@ -175,6 +185,7 @@ services:
         condition: service_started
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
+      STACK_RELEASE: "1.0.0"
       XMPP_ADMIN_USER: ${XMPP_ADMIN_USER:-admin}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
       EXTERNAL_CERT_LINEAGE: ${EXTERNAL_CERT_LINEAGE:-.}
@@ -348,6 +359,8 @@ services:
       bootstrap:
         condition: service_completed_successfully
     network_mode: host
+    environment:
+      STACK_RELEASE: "1.0.0"
     volumes:
       - runtime_secrets:/run/xmpp-secrets:ro
       - turn_data:/var/lib/coturn

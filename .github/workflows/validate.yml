@@ -2,7 +2,9 @@ name: Validate
 
 on:
   push:
+    branches: ['**']
   pull_request:
+  workflow_call:
 
 jobs:
   validate:
@@ -36,7 +38,12 @@ jobs:
           grep -Fq '{jid}' register-templates/success.html
           grep -Fq '{challenge}' register-templates/simplecaptcha.html
 
+      - name: Build bootstrap image from checkout
+        run: docker build -f Dockerfile.bootstrap -t xmpp-bootstrap:ci .
+
       - name: First-boot integration test (synthetic TLS)
+        env:
+          XMPP_BOOTSTRAP_IMAGE: xmpp-bootstrap:ci
         run: |
           bash -n tests/smoke_first_boot.sh
           bash tests/smoke_first_boot.sh standalone

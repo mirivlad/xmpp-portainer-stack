@@ -1,0 +1,9 @@
+**
+!Dockerfile.bootstrap
+!VERSION
+!register-templates/
+!register-templates/**
+!web/
+!web/**
+!deploy/
+!deploy/Caddyfile

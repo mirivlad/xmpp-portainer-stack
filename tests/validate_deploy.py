@@ -29,7 +29,16 @@ assert {p["published"] for p in services["caddy"]["ports"]} == {"80", "443"}
 assert {p["published"] for p in services["prosody"]["ports"]} == {"5222", "5269"}
 assert "register_web_template" in services["prosody"]["command"][0]
 assert "sync_certs()" in services["prosody"]["command"][0]
-assert "raw.githubusercontent.com" in services["bootstrap"]["command"][0]
+version = (root / "VERSION").read_text().strip()
+assert services["bootstrap"]["network_mode"] == "none"
+assert "raw.githubusercontent.com" not in services["bootstrap"]["command"][0]
+assert "/opt/xmpp/VERSION" in services["bootstrap"]["command"][0]
+assert "ASSETS_REF" not in (root / "docker-compose.yml").read_text()
+for name in ("bootstrap", "caddy", "prosody", "turn"):
+    assert services[name]["environment"]["STACK_RELEASE"] == version
+assert (root / "docker-compose.yml").read_text().count(
+    f"ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v{version}"
+) == 1
 assert "caddy_data" in [v["source"] for v in services["prosody"]["volumes"]]
 
 for filename in ("register", "success", "simplecaptcha", "hcaptcha", "recaptcha"):
