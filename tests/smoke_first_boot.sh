@@ -104,6 +104,29 @@ if [[ "$mode" == proxy ]]; then
   test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 401
   admin_status="$(curl -sS -u "${ADMIN_HTTP_USER:-admin}:$XMPP_ADMIN_PASSWORD" -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")"
   case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected authenticated admin status $admin_status" >&2; exit 1;; esac
+  check_admin_assets() {
+    local asset expected actual
+    for asset in css/bootstrap-1.4.0.min.css css/style.css js/jquery-1.10.2.min.js js/strophe.min.js js/adhoc.js js/main.js; do
+      case "$asset" in *.css) expected=text/css;; *.js) expected=application/javascript;; esac
+      actual="$(curl -fsS "$@" -H 'Host: xmpp.example.org' -o /dev/null -w '%{content_type}' "$url/admin/$asset")"
+      case "$actual" in "$expected"|"$expected;"*) ;; *) echo "Unexpected MIME for $asset: $actual" >&2; exit 1;; esac
+    done
+    echo "Admin CSS and JavaScript MIME types: OK"
+  }
+  check_admin_assets -u "${ADMIN_HTTP_USER:-admin}:$XMPP_ADMIN_PASSWORD"
+  # Both BOSH URL forms must support the initial session request.
+  for bosh_path in /http-bind /http-bind/; do
+    curl -fsS -H 'Host: xmpp.example.org' -H 'Content-Type: text/xml; charset=utf-8' \
+      --data '<body xmlns="http://jabber.org/protocol/httpbind" rid="123456789" to="xmpp.example.org" wait="5" hold="1" ver="1.6" xmlns:xmpp="urn:xmpp:xbosh" xmpp:version="1.0"/>' \
+      "$url$bosh_path" -o "$certdir/bosh.xml"
+    sid="$(python3 -c 'import sys,xml.etree.ElementTree as ET; print(ET.parse(sys.argv[1]).getroot().attrib["sid"])' "$certdir/bosh.xml")"
+    test -n "$sid"
+    curl -fsS -H 'Host: xmpp.example.org' -H 'Content-Type: text/xml; charset=utf-8' \
+      --data "<body xmlns=\"http://jabber.org/protocol/httpbind\" rid=\"123456790\" sid=\"$sid\" type=\"terminate\"/>" \
+      "$url$bosh_path" -o /dev/null
+  done
+  echo "BOSH session establishment on both URL variants: OK"
+
   curl -fsS -H 'Host: xmpp.example.org' "$url/.well-known/host-meta.json" -o "$certdir/host-meta.json"
   grep -Fq 'xmpp-websocket' "$certdir/host-meta.json"
   test "$(curl -sS -H 'Host: conference.xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/")" = 404
@@ -128,6 +151,9 @@ if [[ "$mode" == proxy ]]; then
   test "$(curl -sS -H 'Host: xmpp.example.org' -H 'X-XMPP-Admin-Token: invalid' -o /dev/null -w '%{http_code}' "$url/admin/")" = 403
   admin_status="$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/")"
   case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected external admin status $admin_status" >&2; exit 1;; esac
+  check_admin_assets -H "X-XMPP-Admin-Token: $token"
+  test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/js/main.js")" = 403
+  test "$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/js/nonexistent.js")" = 404
   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$caddy_container")"
   docker run --rm --network "${project}_default" alpine:3.22 sh -ec '
     if wget -q -O /dev/null --header="Host: xmpp.example.org" --header="X-XMPP-Admin-Token: $1" "http://$2/admin/"; then
