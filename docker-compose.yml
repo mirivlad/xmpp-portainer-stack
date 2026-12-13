@@ -116,6 +116,8 @@ services:
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
       TRUSTED_PROXY_CIDRS: ${TRUSTED_PROXY_CIDRS:-127.0.0.1/32 ::1/128}
       ADMIN_BASIC_HASH_OVERRIDE: ${ADMIN_BASIC_HASH_OVERRIDE:-}
+      ADMIN_AUTH_MODE: ${ADMIN_AUTH_MODE:-basic}
+      ADMIN_PROXY_TOKEN: ${ADMIN_PROXY_TOKEN:-}
       ADMIN_HTTP_USER: ${ADMIN_HTTP_USER:-admin}
       XMPP_ADMIN_PASSWORD: ${XMPP_ADMIN_PASSWORD:?Set XMPP_ADMIN_PASSWORD}
     entrypoint: ["/bin/sh", "-ec"]
@@ -126,11 +128,25 @@ services:
           false) test -n "$$ACME_EMAIL"; export ACME_OPTIONS="email $$ACME_EMAIL"; export SITE_SCHEME=; export PROXY_OPTIONS= ;;
           *) echo "Invalid BEHIND_REVERSE_PROXY" >&2; exit 1 ;;
         esac
-        if [ -n "$$ADMIN_BASIC_HASH_OVERRIDE" ]; then
-          export ADMIN_BASIC_HASH="$$ADMIN_BASIC_HASH_OVERRIDE"
-        else
-          export ADMIN_BASIC_HASH="$$(caddy hash-password --plaintext "$$XMPP_ADMIN_PASSWORD")"
-        fi
+        case "$$ADMIN_AUTH_MODE" in
+          basic)
+            export ADMIN_AUTH_SNIPPET=admin_basic
+            if [ -n "$$ADMIN_BASIC_HASH_OVERRIDE" ]; then
+              export ADMIN_BASIC_HASH="$$ADMIN_BASIC_HASH_OVERRIDE"
+            else
+              export ADMIN_BASIC_HASH="$$(caddy hash-password --plaintext "$$XMPP_ADMIN_PASSWORD")"
+            fi
+            ;;
+          external)
+            test "$$BEHIND_REVERSE_PROXY" = true || { echo "External admin authentication requires reverse proxy mode" >&2; exit 1; }
+            case "$$ADMIN_PROXY_TOKEN" in
+              ""|*[!0-9a-f]*) echo "ADMIN_PROXY_TOKEN must be 64 lowercase hex characters" >&2; exit 1;;
+            esac
+            test "$${#ADMIN_PROXY_TOKEN}" -eq 64 || { echo "Invalid ADMIN_PROXY_TOKEN length" >&2; exit 1; }
+            export ADMIN_AUTH_SNIPPET=admin_external
+            ;;
+          *) echo "Invalid ADMIN_AUTH_MODE" >&2; exit 1;;
+        esac
         # The proxy options are a multiline Caddyfile environment substitution.
         export PROXY_OPTIONS="$$(printf '%b' "$$PROXY_OPTIONS")"
         exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile

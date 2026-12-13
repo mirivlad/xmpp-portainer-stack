@@ -3,6 +3,28 @@
     {$PROXY_OPTIONS}
 }
 
+(admin_basic) {
+    basic_auth {
+        {$ADMIN_HTTP_USER} {$ADMIN_BASIC_HASH}
+    }
+    reverse_proxy prosody:5280
+}
+
+(admin_external) {
+    @authorized_admin {
+        remote_ip {$TRUSTED_PROXY_CIDRS}
+        header X-XMPP-Admin-Token {$ADMIN_PROXY_TOKEN}
+    }
+    handle @authorized_admin {
+        reverse_proxy prosody:5280 {
+            header_up -X-XMPP-Admin-Token
+        }
+    }
+    handle {
+        respond "Forbidden" 403
+    }
+}
+
 {$SITE_SCHEME}{$XMPP_DOMAIN} {
     encode zstd gzip
     header X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"
@@ -10,10 +32,7 @@
     redir /admin /admin/ 308
     @admin path /admin/*
     handle @admin {
-        basic_auth {
-            {$ADMIN_HTTP_USER} {$ADMIN_BASIC_HASH}
-        }
-        reverse_proxy prosody:5280
+        import {$ADMIN_AUTH_SNIPPET:admin_basic}
     }
 
     @register_root path /register

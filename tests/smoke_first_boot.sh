@@ -111,5 +111,29 @@ if [[ "$mode" == proxy ]]; then
   openssl x509 -in "$certdir/tls.crt" -noout -fingerprint -sha256 > "$certdir/expected"
   cmp "$certdir/actual" "$certdir/expected"
   echo "External HTTP proxy, favicon, registration, admin authentication, external TLS: OK"
+
+  # Preserve an incompatible legacy htpasswd at the edge without opening /admin.
+  docker rm -f "$caddy_container" >/dev/null
+  gateway="$(docker network inspect "${project}_default" --format '{{(index .IPAM.Config 0).Gateway}}')"
+  token=0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+  ADMIN_AUTH_MODE=external ADMIN_PROXY_TOKEN="$token" TRUSTED_PROXY_CIDRS="$gateway/32" \
+    docker compose -p "$project" run -d --no-deps --name "$caddy_container" -p 127.0.0.1::80 caddy
+  port="$(docker port "$caddy_container" 80/tcp | cut -d: -f2)"
+  url="http://127.0.0.1:$port"
+  for _ in $(seq 1 30); do
+    if curl -fsS -H 'Host: xmpp.example.org' "$url/favicon.svg" -o "$certdir/icon.svg"; then break; fi
+    sleep 1
+  done
+  test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 403
+  test "$(curl -sS -H 'Host: xmpp.example.org' -H 'X-XMPP-Admin-Token: invalid' -o /dev/null -w '%{http_code}' "$url/admin/")" = 403
+  admin_status="$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/")"
+  case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected external admin status $admin_status" >&2; exit 1;; esac
+  ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$caddy_container")"
+  docker run --rm --network "${project}_default" alpine:3.22 sh -ec '
+    if wget -q -O /dev/null --header="Host: xmpp.example.org" --header="X-XMPP-Admin-Token: $1" "http://$2/admin/"; then
+      echo "Admin accepted token from an untrusted peer" >&2; exit 1
+    fi
+  ' sh "$token" "$ip"
+  echo "External admin authentication: valid token and trusted peer required."
 fi
 echo "First-boot Prosody, SQL, synthetic TLS, modules and registration form ($mode): OK"
