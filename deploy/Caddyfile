@@ -32,11 +32,34 @@
     redir /admin /admin/ 308
     @admin path /admin/*
     handle @admin {
+        # mod_admin_web2 omits Content-Type for CSS/JS without a MIME map.
+        # Correct only successful static asset responses, never auth/errors.
+        @admin_css path /admin/css/*.css
+        header @admin_css {
+            Content-Type "text/css; charset=utf-8"
+            match {
+                status 200 206
+            }
+        }
+        @admin_js path /admin/js/*.js
+        header @admin_js {
+            Content-Type "application/javascript; charset=utf-8"
+            match {
+                status 200 206
+            }
+        }
         import {$ADMIN_AUTH_SNIPPET:admin_basic}
     }
 
     @register_root path /register
     redir @register_root /register/ 308
+
+    # Older Strophe clients (including admin_web2) use /http-bind/.
+    @bosh_slash path /http-bind/
+    handle @bosh_slash {
+        rewrite * /http-bind
+        reverse_proxy prosody:5280
+    }
 
     @prosody path /register/* /xmpp-websocket /http-bind /.well-known/*
     handle @prosody {

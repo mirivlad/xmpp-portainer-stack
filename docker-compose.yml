@@ -111,6 +111,8 @@ services:
       bootstrap:
         condition: service_completed_successfully
     environment:
+      # Recreate Caddy when bootstrap loads a new asset/config revision.
+      ASSETS_REF: ${ASSETS_REF:-main}
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:-}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}

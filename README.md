@@ -178,3 +178,7 @@ Prosody читает `fullchain.pem` и `privkey.pem` из указанного 
 Если проект оказался полезен, вы можете добровольно поддержать его развитие. / If this project is useful to you, you can voluntarily support its development.
 
 [Страница поддержки / Support page](https://mirv.top/support/)
+
+### Совместимость admin_web2 с Prosody 13
+
+Caddy корректирует MIME-типы CSS/JS модуля admin_web2 только для успешных ответов по путям CSS/JS, а также поддерживает BOSH с завершающим слешем (`/http-bind/`). Исправления работают в обоих режимах стека и не меняют права доступа.
