@@ -128,12 +128,31 @@ class Handler(BaseHTTPRequestHandler):
         job_match = JOB_PATH.fullmatch(self.path)
         try:
             if self.command == "GET" and self.path == "/v1/status":
-                return self.reply(200, {"mode": 2, "configured": store.config() is not None, "queue": store.status()})
+                return self.reply(200, {"mode": store.mode, "configured": store.config() is not None, "queue": store.status()})
             if self.command == "GET" and self.path == "/v1/config":
                 config = store.config()
                 return self.reply(200, {"config": config.redacted() if config else None})
             if self.command == "PUT" and self.path == "/v1/config":
                 return self.reply(200, {"config": store.configure(self.body())})
+            if self.command == "GET" and self.path == "/v1/dns":
+                if store.mode != 1:
+                    return self.reply(409, {"error": "direct-mode-required"})
+                from direct import DKIMKeys, dns_records
+                with store.lock:
+                    config = store.config()
+                    if config is None:
+                        return self.reply(409, {"error": "smtp-not-configured"})
+                    return self.reply(200, {"records": dns_records(config, DKIMKeys(store.keys))})
+            if self.command == "GET" and self.path == "/v1/dns/check":
+                if store.mode != 1:
+                    return self.reply(409, {"error": "direct-mode-required"})
+                from direct import DKIMKeys, check_dns
+                with store.lock:
+                    config = store.config()
+                    if config is None:
+                        return self.reply(409, {"error": "smtp-not-configured"})
+                # DNS IO outside the state lock.
+                return self.reply(200, {"checks": check_dns(config, DKIMKeys(store.keys))})
             if self.command == "POST" and self.path == "/v1/jobs":
                 data = self.body()
                 if set(data) != {"kind", "recipient", "subject", "body", "expires"}:
@@ -150,7 +169,7 @@ class Handler(BaseHTTPRequestHandler):
             status = 400
             if category == "request-too-large":
                 status = 413
-            elif category in ("queue-full", "job-in-flight", "smtp-not-configured"):
+            elif category in ("queue-full", "job-in-flight", "smtp-not-configured", "direct-mode-required"):
                 status = 409
             elif category in ("unreadable-state", "unsafe-state", "invalid-config-state"):
                 status = 503

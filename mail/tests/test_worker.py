@@ -84,6 +84,33 @@ class ApiTests(unittest.TestCase):
         self.assertEqual(self.request("DELETE", path), (200, {"cancelled": True}))
         self.assertEqual(self.request("GET", path)[0], 404)
 
+    def test_direct_dns_api_and_private_key_isolation(self):
+        # Exercise the internal boundary without starting a real MTA.
+        root = Path(self.temp.name)
+        self.server.store = Store(root / "direct-state", root / "direct-keys", mode=1)
+        self.assertEqual(self.request("GET", "/v1/status")[1]["mode"], 1)
+        self.assertEqual(self.request("GET", "/v1/dns")[0], 409)
+        self.assertEqual(self.request("GET", "/v1/dns", token=None)[0], 401)
+        cfg = {"from_address": "noreply@xmpp.example.org", "from_name": "XMPP",
+               "mta_name": "mail.xmpp.example.org", "outbound_ip": "8.8.8.8", "selector": "xmpp"}
+        self.assertEqual(self.request("PUT", "/v1/config", cfg), (200, {"config": cfg}))
+        status, response = self.request("GET", "/v1/dns")
+        self.assertEqual(status, 200)
+        self.assertEqual(len(response["records"]), 6)
+        public = response["records"][2]["value"]
+        self.assertTrue(public.startswith("v=DKIM1; k=rsa; p="))
+        private = next((root / "direct-keys").glob("dkim-*.pem")).read_text()
+        self.assertNotIn(private, json.dumps(response))
+        self.assertNotIn("PRIVATE KEY", json.dumps(response))
+        self.assertEqual(self.request("GET", "/v1/config")[1]["config"], cfg)
+        from unittest.mock import patch
+        with patch("direct.check_dns", return_value=[{"status": "review"}]):
+            self.assertEqual(self.request("GET", "/v1/dns/check"), (200, {"checks": [{"status": "review"}]}))
+
+    def test_dns_api_not_available_in_relay_mode(self):
+        self.assertEqual(self.request("GET", "/v1/dns")[0], 409)
+        self.assertEqual(self.request("GET", "/v1/dns/check")[0], 409)
+
     def test_invalid_requests(self):
         self.configure()
         self.assertEqual(self.request("POST", "/v1/jobs", b"{}", headers={"Content-Type": "text/plain"})[0], 400)

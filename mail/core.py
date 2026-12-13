@@ -125,7 +125,10 @@ def private_dir(path):
 class Store:
     """Encrypted, atomic state. One process only; one lock for state changes."""
 
-    def __init__(self, state_dir, key_dir, clock=time.time):
+    def __init__(self, state_dir, key_dir, clock=time.time, *, mode=2):
+        if mode not in (1, 2):
+            raise MailError("invalid-mode")
+        self.mode = mode
         self.state = private_dir(state_dir)
         self.keys = private_dir(key_dir)
         self.spool = private_dir(self.state / "queue")
@@ -133,10 +136,11 @@ class Store:
         self.lock = threading.RLock()
         self.delivery_lock = threading.Lock()
         self.inflight = None
-        self.config_path = self.state / "smtp.enc"
+        self.config_path = self.state / ("smtp.enc" if mode == 2 else "direct.enc")
+        self.mode_path = self.state / "mode.enc"
         self.key_path = self.keys / "mail.key"
         if not self.key_path.exists():
-            if self.config_path.exists() or any(self.spool.iterdir()):
+            if any(self.state.glob("*.enc")) or any(self.spool.iterdir()):
                 raise MailError("missing-encryption-key")
             atomic_write(self.key_path, Fernet.generate_key())
         if self.key_path.is_symlink() or self.key_path.stat().st_mode & 0o077 or self.key_path.stat().st_size != 44:
@@ -147,9 +151,29 @@ class Store:
             raise MailError("invalid-encryption-key") from None
         # Refuse a wrong key before changing any existing encrypted state.
         if self.config_path.exists():
-            self.config()
+            config = self.config()
+            if mode == 1:
+                from direct import DKIMKeys
+                DKIMKeys(self.keys).get(config)
         for path in self.spool.glob("*.enc"):
             self.read(path)
+        # Reopening in a different active mode invalidates queued delivery
+        # before any network operation, including a later switch back.
+        if self.mode_path.exists():
+            previous = self.read(self.mode_path)
+            if previous not in (1, 2):
+                raise MailError("invalid-mode-state")
+        else:
+            previous = 2 if (self.state / "smtp.enc").exists() else mode
+        if previous != mode:
+            for path, job in self.jobs():
+                if job["status"] in ("queued", "retrying"):
+                    job["status"] = "failed"
+                    job["error"] = "mode-changed"
+                    for key in ("recipient", "subject", "body"):
+                        job.pop(key, None)
+                    self.write(path, job)
+        self.write(self.mode_path, mode)
 
     def read(self, path):
         try:
@@ -175,13 +199,25 @@ class Store:
         record = self.read(self.config_path)
         if not isinstance(record, dict) or set(record) != {"config", "revision"} or not isinstance(record["revision"], str) or not JOB_ID.fullmatch(record["revision"]):
             raise MailError("invalid-config-state")
-        return SMTPConfig.parse(record["config"]), record["revision"]
+        parser = SMTPConfig
+        if self.mode == 1:
+            from direct import DirectConfig
+            parser = DirectConfig
+        return parser.parse(record["config"]), record["revision"]
 
     def configure(self, raw):
-        config = SMTPConfig.parse(raw)
+        if self.mode == 1:
+            from direct import DirectConfig, DKIMKeys
+            config = DirectConfig.parse(raw)
+        else:
+            config = SMTPConfig.parse(raw)
         with self.lock:
             if self.config_path.exists() and self.config() == config:
+                if self.mode == 1:
+                    DKIMKeys(self.keys).get(config)
                 return config.redacted()
+            if self.mode == 1:
+                DKIMKeys(self.keys).get(config, create=True)
             # Queued messages are bound to their original configuration.
             # A crash during a config change must never send them via a new relay.
             self.write(self.config_path, {"config": vars(config), "revision": secrets.token_hex(16)})
@@ -227,7 +263,7 @@ class Store:
     def status(self):
         with self.lock:
             self.purge_expired()
-            result = {"queued": 0, "retrying": 0, "failed": 0, "accepted": 0}
+            result = {"queued": 0, "retrying": 0, "failed": 0, "accepted": 0, "handed_off": 0}
             for _, job in self.jobs():
                 result[job["status"]] += 1
             return result
@@ -304,13 +340,13 @@ class Store:
                 if not err.retryable or job["attempts"] >= MAX_ATTEMPTS:
                     job["status"] = "failed"
             else:
-                job["status"] = "accepted"
+                job["status"] = "handed_off" if self.mode == 1 else "accepted"
                 job["error"] = None
             with self.lock:
                 if job["expires"] <= self.clock():
                     path.unlink()
                 else:
-                    if job["status"] in ("accepted", "failed"):
+                    if job["status"] in ("accepted", "handed_off", "failed"):
                         for key in ("recipient", "subject", "body"):
                             job.pop(key, None)
                     self.write(path, job)
@@ -328,11 +364,7 @@ class DeliveryError(MailError):
         self.retryable = retryable
 
 
-def deliver(config, job, *, context=None, timeout=10):
-    """Strict TLS only. SMTP acceptance is not evidence of inbox delivery."""
-    ctx = context if context is not None else ssl.create_default_context()
-    if not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
-        raise DeliveryError("unsafe-tls-context", False)
+def build_message(config, job):
     message = EmailMessage(policy=email.policy.SMTP)
     message["From"] = email.utils.formataddr((config.from_name, config.from_address))
     message["To"] = job["recipient"]
@@ -340,6 +372,15 @@ def deliver(config, job, *, context=None, timeout=10):
     message["Date"] = formatdate(job["created"], localtime=False, usegmt=True)
     message["Message-ID"] = job["message_id"]
     message.set_content(job["body"])
+    return message
+
+
+def deliver(config, job, *, context=None, timeout=10):
+    """Strict TLS only. SMTP acceptance is not evidence of inbox delivery."""
+    ctx = context if context is not None else ssl.create_default_context()
+    if not ctx.check_hostname or ctx.verify_mode != ssl.CERT_REQUIRED:
+        raise DeliveryError("unsafe-tls-context", False)
+    message = build_message(config, job)
     try:
         if config.security == "tls":
             connection = smtplib.SMTP_SSL(config.host, config.port, timeout=timeout, context=ctx)
