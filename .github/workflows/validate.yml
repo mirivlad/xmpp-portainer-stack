@@ -27,6 +27,13 @@ jobs:
       - name: Validate Caddy configuration in both modes
         run: bash tests/validate_caddy.sh
 
+      - name: Test isolated mail delivery foundation
+        run: |
+          docker build --target test -t xmpp-mail-test:ci mail
+          docker run --rm --network none xmpp-mail-test:ci
+          docker build -t xmpp-mail:ci mail
+          docker run --rm --network none -e ALLOW_EMAIL_NOTIFY=0 xmpp-mail:ci
+
       - name: Validate registration assets
         run: |
           for file in register success simplecaptcha hcaptcha recaptcha; do

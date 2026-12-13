@@ -1,0 +1,6 @@
+**
+!Dockerfile
+!core.py
+!worker.py
+!tests/
+!tests/*.py
