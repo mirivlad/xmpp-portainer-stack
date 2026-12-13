@@ -2,12 +2,12 @@
 # Does not require host Nginx, Certbot, or bind mounts to Git checkout paths.
 services:
   bootstrap:
-    image: ${XMPP_BOOTSTRAP_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v1.0.0}
+    image: ${XMPP_BOOTSTRAP_IMAGE:-ghcr.io/mirivlad/xmpp-portainer-stack-bootstrap:v1.1.0}
     network_mode: none
     restart: "no"
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN to a public DNS hostname}
-      STACK_RELEASE: "1.0.0"
+      STACK_RELEASE: "1.1.0"
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
       TURN_SECRET: ${TURN_SECRET:-}
       TURN_LISTENING_IP: ${TURN_LISTENING_IP:-}
@@ -58,6 +58,19 @@ services:
           test -s "/opt/xmpp/web/$$item"
         done
         test -s /opt/xmpp/deploy/Caddyfile
+        test -s /opt/xmpp/deploy/mod_stack_admin.lua
+        for item in index.html style.css app.js strophe.esm.js STROPHE-LICENSE.txt; do
+          test -s "/opt/xmpp/admin/$$item"
+        done
+        mkdir -p /srv/caddy/admin /srv/caddy/prosody
+        chmod 0755 /srv/caddy/admin /srv/caddy/prosody
+        for item in index.html style.css app.js strophe.esm.js STROPHE-LICENSE.txt; do
+          cp "/opt/xmpp/admin/$$item" "/srv/caddy/admin/$$item.tmp"
+          chmod 0644 "/srv/caddy/admin/$$item.tmp"
+          mv -f "/srv/caddy/admin/$$item.tmp" "/srv/caddy/admin/$$item"
+        done
+        cp /opt/xmpp/VERSION /srv/caddy/admin/version.txt
+        chmod 0644 /srv/caddy/admin/version.txt
         fetch() {
           cp "/opt/xmpp/$$1" "$$2.tmp"
           test -s "$$2.tmp"
@@ -74,6 +87,7 @@ services:
         fetch web/favicon.svg /srv/www/favicon.svg
         fetch web/favicon.ico /srv/www/favicon.ico
         fetch deploy/Caddyfile /srv/caddy/Caddyfile
+        fetch deploy/mod_stack_admin.lua /srv/caddy/prosody/mod_stack_admin.lua
         {
           printf '%s\n' 'log-file=stdout' 'listening-port=3478' 'fingerprint' \
             'use-auth-secret' "realm=turn.$$XMPP_DOMAIN" \
@@ -122,7 +136,7 @@ services:
         condition: service_completed_successfully
     environment:
       # Recreate the web service when the release changes.
-      STACK_RELEASE: "1.0.0"
+      STACK_RELEASE: "1.1.0"
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
       ACME_EMAIL: ${ACME_EMAIL:-}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
@@ -185,7 +199,7 @@ services:
         condition: service_started
     environment:
       XMPP_DOMAIN: ${XMPP_DOMAIN:?Set XMPP_DOMAIN}
-      STACK_RELEASE: "1.0.0"
+      STACK_RELEASE: "1.1.0"
       XMPP_ADMIN_USER: ${XMPP_ADMIN_USER:-admin}
       BEHIND_REVERSE_PROXY: ${BEHIND_REVERSE_PROXY:-false}
       EXTERNAL_CERT_LINEAGE: ${EXTERNAL_CERT_LINEAGE:-.}
@@ -199,6 +213,7 @@ services:
       - caddy_data:/caddy-data:ro
       - ${EXTERNAL_CERTS_SOURCE:-external_certs}:/external-certs:ro
       - web_register:/register-templates:ro
+      - caddy_files:/stack-assets:ro
       - runtime_secrets:/run/xmpp-secrets:ro
     healthcheck:
       test: ["CMD-SHELL", "bash -c '</dev/tcp/127.0.0.1/5222' && wget -q --tries=1 --timeout=3 --header=\"Host: $$XMPP_DOMAIN\" -O /dev/null http://127.0.0.1:5280/register/"]
@@ -233,14 +248,11 @@ services:
             touch "$$marker"
           fi
         }
-        install_module mod_admin_web2 2-1 https://modules.prosody.im/rocks/mod_admin_web2-2-1.src.rock
         install_module mod_register_web 47-1 https://modules.prosody.im/rocks/mod_register_web-47-1.src.rock
-        admin_deps="$$(find /var/lib/prosody/custom_plugins -type f -path '*/admin_web2/get_deps.sh' -print -quit 2>/dev/null || true)"
-        if [[ -n "$$admin_deps" && ! -f "$$(dirname "$$admin_deps")/.deps-installed-2-1" ]]; then
-          (cd "$$(dirname "$$admin_deps")" && sh ./get_deps.sh && touch .deps-installed-2-1)
-        fi
+        test -r /stack-assets/prosody/mod_stack_admin.lua
 
         cat > /etc/prosody/prosody.cfg.lua <<EOF
+        plugin_paths = { "/stack-assets/prosody" }
         admins = { "$${XMPP_ADMIN_USER}@$${XMPP_DOMAIN}" }
         modules_enabled = {
           "disco"; "roster"; "saslauth"; "tls";
@@ -249,7 +261,7 @@ services:
           "vcard4"; "vcard_legacy"; "csi_simple"; "ping";
           "time"; "uptime"; "version"; "mam";
           "admin_adhoc"; "admin_shell";
-          "bosh"; "websocket"; "admin_web2";
+          "bosh"; "websocket"; "stack_admin";
           "cloud_notify"; "turn_external"; "register_web";
         }
         authentication = "internal_hashed"
@@ -360,7 +372,7 @@ services:
         condition: service_completed_successfully
     network_mode: host
     environment:
-      STACK_RELEASE: "1.0.0"
+      STACK_RELEASE: "1.1.0"
     volumes:
       - runtime_secrets:/run/xmpp-secrets:ro
       - turn_data:/var/lib/coturn

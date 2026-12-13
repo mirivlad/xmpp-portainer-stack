@@ -12,8 +12,10 @@ export POSTGRES_PASSWORD=ci-existing-postgres-password TURN_SECRET=ci-existing-t
 if [[ "$mode" == proxy ]]; then export BEHIND_REVERSE_PROXY=true; fi
 test_container="${project}-prosody"
 caddy_container="${project}-caddy-test"
+tls_container="${project}-tls-test"
 certdir="$(mktemp -d)"
 cleanup() {
+  docker rm -f "$tls_container" >/dev/null 2>&1 || true
   docker rm -f "$caddy_container" >/dev/null 2>&1 || true
   docker rm -f "$test_container" >/dev/null 2>&1 || true
   docker compose -p "$project" down -v --remove-orphans >/dev/null 2>&1 || true
@@ -85,7 +87,8 @@ if [[ "$health" != healthy ]]; then
   exit 1
 fi
 docker exec "$test_container" sh -ec '
-  test -r /var/lib/prosody/custom_plugins/share/lua/5.4/mod_admin_web2.lua
+  test -r /stack-assets/prosody/mod_stack_admin.lua
+  runuser -u prosody -- test -r /stack-assets/prosody/mod_stack_admin.lua
   test -r /var/lib/prosody/custom_plugins/share/lua/5.4/mod_register_web.lua
   wget -q -O /tmp/registration.html --header="Host: xmpp.example.org" http://127.0.0.1:5280/register/
   grep -Fq "name=\"username\"" /tmp/registration.html
@@ -105,14 +108,19 @@ if [[ "$mode" == proxy ]]; then
   curl -fsS -H 'Host: xmpp.example.org' "$url/register/" -o "$certdir/register.html"
   grep -Fq 'name="username"' "$certdir/register.html"
   test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 401
+  # The private files must never be readable through the public site root.
+  for path in /app.js /strophe.esm.js /admin/app.js /admin/strophe.esm.js /%61dmin/app.js /./admin/app.js //admin/app.js /foo/../admin/app.js; do
+    code="$(curl --path-as-is -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url$path")"
+    case "$code" in 401|403|404|308|301) ;; *) echo "Unexpected unauthenticated status $code at $path" >&2; exit 1;; esac
+  done
   admin_status="$(curl -sS -u "${ADMIN_HTTP_USER:-admin}:$XMPP_ADMIN_PASSWORD" -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")"
   case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected authenticated admin status $admin_status" >&2; exit 1;; esac
   check_admin_assets() {
     local asset expected actual
-    for asset in css/bootstrap-1.4.0.min.css css/style.css js/jquery-1.10.2.min.js js/strophe.min.js js/adhoc.js js/main.js; do
+    for asset in style.css app.js strophe.esm.js; do
       case "$asset" in *.css) expected=text/css;; *.js) expected=application/javascript;; esac
       actual="$(curl -fsS "$@" -H 'Host: xmpp.example.org' -o /dev/null -w '%{content_type}' "$url/admin/$asset")"
-      case "$actual" in "$expected"|"$expected;"*) ;; *) echo "Unexpected MIME for $asset: $actual" >&2; exit 1;; esac
+      case "$actual" in "$expected"|"$expected;"*|text/javascript|text/javascript\;*) ;; *) echo "Unexpected MIME for $asset: $actual" >&2; exit 1;; esac
     done
     echo "Admin CSS and JavaScript MIME types: OK"
   }
@@ -138,6 +146,37 @@ if [[ "$mode" == proxy ]]; then
   cmp "$certdir/actual" "$certdir/expected"
   echo "External HTTP proxy, favicon, registration, admin authentication, external TLS: OK"
 
+  # Browser tests use an isolated TLS edge and the same Caddy/Prosody routes.
+  if [[ "${XMPP_BROWSER_TESTS:-0}" == 1 ]]; then
+    cat > "$certdir/Caddyfile" <<EOF
+{
+    servers {
+        protocols h1 h2
+    }
+}
+https://xmpp.example.org {
+    tls /fixture/tls.crt /fixture/tls.key
+    reverse_proxy $caddy_container:80
+}
+EOF
+    docker run -d --name "$tls_container" --network "${project}_default" \
+      -p 127.0.0.1::443 -v "$certdir:/fixture:ro" caddy:2.10-alpine \
+      caddy run --config /fixture/Caddyfile --adapter caddyfile
+    tls_port="$(docker port "$tls_container" 443/tcp | cut -d: -f2)"
+    for _ in $(seq 1 30); do
+      if curl --noproxy "*" -kfsS --resolve "xmpp.example.org:$tls_port:127.0.0.1" \
+        "https://xmpp.example.org:$tls_port/favicon.svg" -o /dev/null; then break; fi
+      sleep 1
+    done
+    curl --noproxy "*" -kfsS --resolve "xmpp.example.org:$tls_port:127.0.0.1" "https://xmpp.example.org:$tls_port/favicon.svg" -o /dev/null
+    XMPP_TEST_URL="https://xmpp.example.org:$tls_port/admin/" node admin/test-browser.mjs || {
+      docker logs --tail 60 "$tls_container" >&2
+      docker logs --tail 60 "$test_container" >&2
+      exit 1
+    }
+    docker rm -f "$tls_container" >/dev/null
+  fi
+
   # Preserve an incompatible legacy htpasswd at the edge without opening /admin.
   docker rm -f "$caddy_container" >/dev/null
   gateway="$(docker network inspect "${project}_default" --format '{{(index .IPAM.Config 0).Gateway}}')"
@@ -155,8 +194,8 @@ if [[ "$mode" == proxy ]]; then
   admin_status="$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/")"
   case "$admin_status" in 200|301|302|303|307|308) ;; *) echo "Unexpected external admin status $admin_status" >&2; exit 1;; esac
   check_admin_assets -H "X-XMPP-Admin-Token: $token"
-  test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/js/main.js")" = 403
-  test "$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/js/nonexistent.js")" = 404
+  test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/app.js")" = 403
+  test "$(curl -sS -H 'Host: xmpp.example.org' -H "X-XMPP-Admin-Token: $token" -o /dev/null -w '%{http_code}' "$url/admin/nonexistent.js")" = 404
   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$caddy_container")"
   docker run --rm --network "${project}_default" alpine:3.22 sh -ec '
     if wget -q -O /dev/null --header="Host: xmpp.example.org" --header="X-XMPP-Admin-Token: $1" "http://$2/admin/"; then
