@@ -32,14 +32,13 @@
     redir /admin /admin/ 308
     @admin path /admin/*
     handle @admin {
-        # mod_admin_web2 serves CSS/JS as text/plain without a MIME map.
+        # mod_admin_web2 omits Content-Type for CSS/JS without a MIME map.
         # Correct only successful static asset responses, never auth/errors.
         @admin_css path /admin/css/*.css
         header @admin_css {
             Content-Type "text/css; charset=utf-8"
             match {
                 status 200 206
-                header Content-Type text/plain*
             }
         }
         @admin_js path /admin/js/*.js
@@ -47,7 +46,6 @@
             Content-Type "application/javascript; charset=utf-8"
             match {
                 status 200 206
-                header Content-Type text/plain*
             }
         }
         import {$ADMIN_AUTH_SNIPPET:admin_basic}

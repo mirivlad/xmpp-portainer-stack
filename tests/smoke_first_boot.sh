@@ -27,6 +27,13 @@ trap cleanup EXIT
 export ASSETS_REF="${ASSETS_REF:-${GITHUB_SHA:-main}}"
 docker compose -p "$project" run --rm --no-deps bootstrap
 docker compose -p "$project" run --rm --no-deps bootstrap
+# Local development can exercise an uncommitted Caddyfile without publishing it.
+# CI always uses the assets fetched from the revision under test.
+if [[ "${LOCAL_CADDYFILE:-false}" == true ]]; then
+  test -z "${CI:-}"
+  docker run --rm --network none -v "$PWD/deploy/Caddyfile:/src/Caddyfile:ro" \
+    -v "${project}_caddy_files:/dest" alpine:3.22 cp /src/Caddyfile /dest/Caddyfile
+fi
 if POSTGRES_PASSWORD=ci-different-password docker compose -p "$project" run --rm --no-deps bootstrap; then
   echo "Bootstrap must reject a different existing PostgreSQL secret" >&2
   exit 1
