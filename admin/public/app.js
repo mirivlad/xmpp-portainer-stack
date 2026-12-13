@@ -178,6 +178,8 @@ $("login-form").addEventListener("submit", (e) => {
     }
   });
 });
+// Only enable submission once the XMPP handler is installed.
+$("login-button").disabled = false;
 $("logout").addEventListener("click", () => stop());
 window.addEventListener("pagehide", () => {
   if (conn) {

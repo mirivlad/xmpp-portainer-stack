@@ -161,6 +161,16 @@ if [[ "$mode" == proxy ]]; then
 }
 https://xmpp.example.org {
     tls /fixture/tls.crt /fixture/tls.key
+    log {
+        format filter {
+            wrap json
+            fields {
+                request>headers delete
+                resp_headers delete
+                request>uri replace REDACTED
+            }
+        }
+    }
     reverse_proxy $caddy_container:80
 }
 EOF
