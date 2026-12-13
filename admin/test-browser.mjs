@@ -162,9 +162,10 @@ for (const engine of [chromium, firefox]) {
     await row.getByRole("button", { name: "Удалить", exact: true }).click();
     await page.locator('#modal input[name="confirm"]').fill("fixture-user");
     await page.locator("#modal-submit").click();
-    await page
-      .locator("#notice[hidden]")
-      .waitFor({ state: "attached", timeout });
+    await page.locator("#modal:not([open])").waitFor({ state: "attached", timeout });
+    await page.locator("td").filter({ hasText: "admin@" + domain }).waitFor({ timeout });
+    await row.waitFor({ state: "detached", timeout });
+    await page.locator("#notice[hidden]").waitFor({ state: "attached", timeout });
     assert.equal(await row.count(), 0);
     await page.locator("#logout").click();
     await page.locator("#login-view:not([hidden])").waitFor({ timeout });
