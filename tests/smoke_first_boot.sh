@@ -105,6 +105,11 @@ if [[ "$mode" == proxy ]]; then
   cmp "$certdir/icon.svg" web/favicon.svg
   curl -fsS -H 'Host: xmpp.example.org' "$url/" -o "$certdir/index.html"
   grep -Fq 'href="/favicon.svg"' "$certdir/index.html"
+  grep -Fq 'https://github.com/mirivlad/xmpp-portainer-stack' "$certdir/index.html"
+  for asset in theme.css theme.js landing.css; do
+    curl -fsS -H 'Host: xmpp.example.org' "$url/$asset" -o "$certdir/$asset"
+    cmp "$certdir/$asset" "web/$asset"
+  done
   curl -fsS -H 'Host: xmpp.example.org' "$url/register/" -o "$certdir/register.html"
   grep -Fq 'name="username"' "$certdir/register.html"
   test "$(curl -sS -H 'Host: xmpp.example.org' -o /dev/null -w '%{http_code}' "$url/admin/")" = 401
