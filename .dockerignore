@@ -7,3 +7,10 @@
 !web/**
 !deploy/
 !deploy/Caddyfile
+!admin/
+!admin/package.json
+!admin/package-lock.json
+!admin/public/
+!admin/public/**
+!deploy/prosody/
+!deploy/prosody/mod_stack_admin.lua

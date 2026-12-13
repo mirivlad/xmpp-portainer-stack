@@ -1,0 +1,12 @@
+{
+  "name": "xmpp-stack-admin",
+  "private": true,
+  "version": "1.0.0",
+  "license": "MIT",
+  "dependencies": {
+    "strophe.js": "6.0.0"
+  },
+  "devDependencies": {
+    "playwright": "1.61.0"
+  }
+}

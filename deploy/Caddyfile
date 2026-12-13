@@ -7,7 +7,8 @@
     basic_auth {
         {$ADMIN_HTTP_USER} {$ADMIN_BASIC_HASH}
     }
-    reverse_proxy prosody:5280
+    root * /etc/caddy/admin
+    file_server
 }
 
 (admin_external) {
@@ -16,9 +17,8 @@
         header X-XMPP-Admin-Token {$ADMIN_PROXY_TOKEN}
     }
     handle @authorized_admin {
-        reverse_proxy prosody:5280 {
-            header_up -X-XMPP-Admin-Token
-        }
+        root * /etc/caddy/admin
+        file_server
     }
     handle {
         respond "Forbidden" 403
@@ -30,23 +30,12 @@
     header X-Robots-Tag "noindex, nofollow, noarchive, nosnippet, noimageindex"
 
     redir /admin /admin/ 308
-    @admin path /admin/*
-    handle @admin {
-        # mod_admin_web2 omits Content-Type for CSS/JS without a MIME map.
-        # Correct only successful static asset responses, never auth/errors.
-        @admin_css path /admin/css/*.css
-        header @admin_css {
-            Content-Type "text/css; charset=utf-8"
-            match {
-                status 200 206
-            }
-        }
-        @admin_js path /admin/js/*.js
-        header @admin_js {
-            Content-Type "application/javascript; charset=utf-8"
-            match {
-                status 200 206
-            }
+    handle_path /admin/* {
+        header {
+            Cache-Control "no-store"
+            X-Content-Type-Options "nosniff"
+            Referrer-Policy "no-referrer"
+            Content-Security-Policy "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' wss://{$XMPP_DOMAIN}; img-src 'self' data:; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'"
         }
         import {$ADMIN_AUTH_SNIPPET:admin_basic}
     }
@@ -54,7 +43,7 @@
     @register_root path /register
     redir @register_root /register/ 308
 
-    # Older Strophe clients (including admin_web2) use /http-bind/.
+    # Preserve the trailing slash variant for existing BOSH clients.
     @bosh_slash path /http-bind/
     handle @bosh_slash {
         rewrite * /http-bind

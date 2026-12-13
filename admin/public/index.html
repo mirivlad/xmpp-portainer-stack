@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>XMPP Control · Панель управления</title>
+    <link rel="icon" href="/favicon.svg" />
+    <link rel="stylesheet" href="style.css" />
+    <script type="module" src="app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="brand">
+        <span class="mark">X</span>
+        <div><strong>XMPP Control</strong><small id="host-label"></small></div>
+      </div>
+      <div class="head-status">
+        <span id="status" role="status">Не подключено</span
+        ><button id="logout" hidden>Выход</button>
+      </div>
+    </header>
+    <main>
+      <section id="login-view" class="login">
+        <div class="eyebrow">PROSODY / CONTROL DECK</div>
+        <h1>Панель управления</h1>
+        <p>Войдите под локальной учётной записью оператора XMPP.</p>
+        <form id="login-form">
+          <label
+            >JID<input
+              id="jid"
+              name="jid"
+              autocomplete="username"
+              required /></label
+          ><label
+            >Пароль<input
+              id="password"
+              type="password"
+              autocomplete="current-password"
+              required /></label
+          ><button class="primary" id="login-button" type="submit">
+            Подключиться
+          </button>
+        </form>
+        <p id="login-message" role="alert"></p>
+        <small
+          >Защищённое подключение XMPP WebSocket. Пароль не сохраняется в
+          браузерном хранилище.</small
+        >
+      </section>
+      <section id="dashboard" hidden>
+        <nav id="tabs" aria-label="Разделы панели">
+          <button data-tab="overview" aria-current="page">Обзор</button
+          ><button data-tab="users">Пользователи</button
+          ><button data-tab="connections">Соединения</button
+          ><button data-tab="rooms">Конференции</button
+          ><button data-tab="modules">Модули</button
+          ><button data-tab="commands">Команды</button>
+        </nav>
+        <div class="content">
+          <div class="toolbar">
+            <div>
+              <div class="eyebrow">XMPP / LIVE CONTROL</div>
+              <h1 id="view-title">Обзор</h1>
+              <p id="subtitle"></p>
+            </div>
+            <div class="actions">
+              <button id="refresh">Обновить</button
+              ><button id="create-user" class="primary" hidden>
+                + Пользователь
+              </button>
+            </div>
+          </div>
+          <p id="notice" role="status" hidden></p>
+          <div id="view"></div>
+        </div>
+      </section>
+    </main>
+    <dialog id="modal">
+      <form id="modal-form">
+        <h2 id="modal-title"></h2>
+        <p id="modal-description"></p>
+        <div id="modal-fields"></div>
+        <p id="modal-error" role="alert"></p>
+        <div class="actions">
+          <button type="button" id="modal-cancel">Отмена</button
+          ><button class="primary" id="modal-submit" type="submit">
+            Подтвердить
+          </button>
+        </div>
+      </form>
+    </dialog>
+    <footer>XMPP Stack <span id="release"></span> · Prosody · WebSocket</footer>
+  </body>
+</html>
